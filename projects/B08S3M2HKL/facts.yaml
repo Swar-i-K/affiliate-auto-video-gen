@@ -1,0 +1,21 @@
+asin: "B08S3M2HKL"
+product_name: "Alien Draft Seal"
+brand: "Alien"
+short_name: "Alien Draft Seal"
+product_url: "https://www.amazon.com/dp/B08S3M2HKL"
+category: "Window insulation kits and door draft stoppers"
+audience: "Shoppers looking for ways to reduce drafts around windows and doors."
+affiliate_url: "https://link.amazon/B00r1EnFA"
+listing_features: []
+manufacturer_claims: []
+specs: []
+hands_on_notes: []
+pros: []
+cons: []
+not_for: []
+use_cases: []
+notes: "Only add product-specific claims after verifying the matching Amazon listing. No hands-on testing has been supplied."
+content_guardrails:
+  - "Do not invent product specifications or performance claims."
+  - "Do not imply hands-on testing."
+  - "Omit volatile prices, ratings, review counts and availability from evergreen narration."
