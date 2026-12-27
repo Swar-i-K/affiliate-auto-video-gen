@@ -1,0 +1,21 @@
+asin: "B0BWN2GKT6"
+product_name: "MARWOOD Under Door Draft Stopper"
+brand: "MARWOOD"
+short_name: "MARWOOD Stopper"
+product_url: "https://www.amazon.com/dp/B0BWN2GKT6"
+category: "Window insulation kits and door draft stoppers"
+audience: "Shoppers looking for ways to reduce drafts around windows and doors."
+affiliate_url: "https://amzn.to/4yv30aY"
+listing_features: []
+manufacturer_claims: []
+specs: []
+hands_on_notes: []
+pros: []
+cons: []
+not_for: []
+use_cases: []
+notes: "Only add product-specific claims after verifying the matching Amazon listing. No hands-on testing has been supplied."
+content_guardrails:
+  - "Do not invent product specifications or performance claims."
+  - "Do not imply hands-on testing."
+  - "Omit volatile prices, ratings, review counts and availability from evergreen narration."
