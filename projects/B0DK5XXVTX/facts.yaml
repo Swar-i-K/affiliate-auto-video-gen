@@ -1,0 +1,21 @@
+asin: "B0DK5XXVTX"
+product_name: "Duck Brand MAX Strength Window Insulation Kit"
+brand: "Duck Brand"
+short_name: "Duck MAX Strength"
+product_url: "https://www.amazon.com/dp/B0DK5XXVTX"
+category: "Window insulation kits and door draft stoppers"
+audience: "Shoppers looking for ways to reduce drafts around windows and doors."
+affiliate_url: "https://amzn.to/3TR6E0n"
+listing_features: []
+manufacturer_claims: []
+specs: []
+hands_on_notes: []
+pros: []
+cons: []
+not_for: []
+use_cases: []
+notes: "Only add product-specific claims after verifying the matching Amazon listing. No hands-on testing has been supplied."
+content_guardrails:
+  - "Do not invent product specifications or performance claims."
+  - "Do not imply hands-on testing."
+  - "Omit volatile prices, ratings, review counts and availability from evergreen narration."
