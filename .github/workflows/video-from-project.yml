@@ -18,19 +18,19 @@ on:
         required: true
         type: choice
         options: [inworld_female, inworld_male, edge_female, edge_female_2, edge_male, edge_male_2, eleven_female, eleven_female_2, eleven_male, eleven_male_2, openai_female, openai_male]
-        default: inworld_female
+        default: edge_female
       template:
         description: Visual template
         required: true
         type: choice
         options: [one, two, three, four, five, best]
-        default: best
+        default: one
       length:
         description: Video length preset
         required: true
         type: choice
         options: [auto, short, shorts]
-        default: auto
+        default: shorts
 
 permissions:
   contents: write
