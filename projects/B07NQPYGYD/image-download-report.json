@@ -1,0 +1,22 @@
+{
+  "project": "B07NQPYGYD",
+  "products": [
+    {
+      "asin": "B07NQPYGYD",
+      "configured_urls": 0,
+      "saved": [],
+      "duplicates": [],
+      "rejected": [],
+      "attempted": 0,
+      "fallbacks_used": false,
+      "existing_valid_images": 10,
+      "amazon_product_pages_inspected": 0,
+      "videos": {
+        "saved": [],
+        "duplicates": [],
+        "rejected": []
+      }
+    }
+  ],
+  "missing_assets": []
+}
