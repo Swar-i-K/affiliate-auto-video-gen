@@ -43,6 +43,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
           pip install -r requirements.txt edge-tts
+      - name: Run independent engine regression tests
+        run: python -m unittest test_standalone_video -v
+      - name: Compile independent engine
+        run: python -m py_compile standalone_video.py
       - name: Validate ASIN and build from zero
         env:
           ASIN: ${{ inputs.asin }}
