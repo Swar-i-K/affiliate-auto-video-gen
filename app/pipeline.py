@@ -10,7 +10,7 @@ STATE = ROOT / "state" / "pipeline.json"
 OUT = ROOT / "output"
 STAGES = ["niche_discovery", "product_research", "keyword_research", "facts_yaml",
           "assets_scenes", "script", "render", "seo"]
-PROJECT_FILES = ("facts.yaml", "compare.yaml", "list.yaml", "scenes.md", "script.md")
+PROJECT_FILES = ("facts.yaml", "compare.yaml", "list.yaml", "scenes.md", "script.md", "browser_review.json")
 
 
 def load_state():
