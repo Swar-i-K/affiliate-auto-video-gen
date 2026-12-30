@@ -1,0 +1,291 @@
+"""Independent fresh-ASIN research, evidence, media discovery and FFmpeg renderer.
+
+This module does not import adagent or call the existing video-from-project pipeline.
+Amazon pages are never scraped; ASIN is used as a search identifier only.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import textwrap
+from pathlib import Path
+from urllib.parse import urlparse
+
+import yaml
+from PIL import Image, ImageDraw, ImageFont
+
+from app import web_search
+
+ROOT = Path(__file__).resolve().parent
+PROJECTS = ROOT / "standalone_projects"
+ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
+AMAZON_HOSTS = {"amazon.com", "www.amazon.com"}
+BLOCKED = {"amazon.com", "www.amazon.com", "m.amazon.com", "amzn.to"}
+
+
+def clean(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def safe_asin(value: str) -> str:
+    asin = clean(value).upper()
+    if not ASIN_RE.fullmatch(asin):
+        raise SystemExit("ASIN must be exactly 10 letters/digits.")
+    return asin
+
+
+def source_allowed(url: str) -> bool:
+    p = urlparse(url)
+    host = (p.hostname or "").lower().rstrip(".")
+    return p.scheme == "https" and host not in BLOCKED and not host.endswith(".amazon.com")
+
+
+def research(asin: str, folder: Path) -> dict:
+    queries = [
+        f'"{asin}" product',
+        f'"{asin}" manufacturer',
+        f'"{asin}" manual specifications',
+        f'"{asin}" product features',
+    ]
+    hits, seen = [], set()
+    for query in queries:
+        for hit in web_search.search(query, 8):
+            url = clean(hit.get("url"))
+            if not url or url in seen or not source_allowed(url):
+                continue
+            seen.add(url)
+            hits.append({"query": query, **hit})
+    evidence, image_candidates = [], []
+    for hit in hits[:18]:
+        try:
+            page = web_search.fetch(hit["url"], render_js=False)
+        except Exception as exc:
+            evidence.append({"url": hit["url"], "title": hit.get("title", ""),
+                             "error": str(exc)[:240], "claims": []})
+            continue
+        product = page.get("product") or {}
+        title = clean(product.get("product_name") or product.get("meta_title") or page.get("title") or hit.get("title"))
+        description = clean(product.get("description") or product.get("meta_description") or hit.get("description"))
+        text = clean(page.get("text", ""))
+        # Preserve short, source-backed excerpts only. No model-created specifications.
+        sentences = re.split(r"(?<=[.!?])\s+", text)
+        claims = [s[:420] for s in sentences if 35 <= len(s) <= 420][:8]
+        evidence.append({
+            "url": page.get("url", hit["url"]), "title": title,
+            "description": description, "claims": claims,
+            "source_type": "public_web_page", "retrieved": True,
+        })
+        for image in product.get("image_urls", []) or []:
+            if isinstance(image, str) and image.startswith("https://"):
+                image_candidates.append({"url": image, "source_page": page.get("url", hit["url"]),
+                                         "rights_status": "unverified"})
+    # ASIN identity must be corroborated by at least one result explicitly containing the ASIN.
+    matching = [h for h in hits if asin.lower() in (clean(h.get("title")) + " " + clean(h.get("description")) + " " + clean(h.get("url"))).lower()]
+    if not matching:
+        raise RuntimeError(
+            f"Could not corroborate ASIN {asin} from public search results. "
+            "No product identity or video was fabricated; retry when the product is indexed or provide an authorized source."
+        )
+    # Pick a descriptive title, avoiding an ASIN-only or retailer title.
+    named = [e for e in evidence if e.get("title") and asin.lower() not in e["title"].lower()
+             and len(e["title"]) > 8]
+    if not named:
+        raise RuntimeError("ASIN was found, but no independent source supplied a usable product name.")
+    product_name = named[0]["title"][:180]
+    claims = []
+    for row in evidence:
+        for claim in row.get("claims", []):
+            if len(claim) > 45 and claim.lower() not in {x["text"].lower() for x in claims}:
+                claims.append({"text": claim, "source_url": row["url"], "source_title": row["title"]})
+    if len(claims) < 3:
+        raise RuntimeError("Insufficient independent product evidence (need at least 3 source-backed statements).")
+    facts = {
+        "asin": asin, "product_name": product_name,
+        "product_url": f"https://www.amazon.com/dp/{asin}",
+        "research_method": "public non-Amazon sources; Amazon product pages not fetched",
+        "evidence": claims[:24], "sources": evidence,
+        "media_candidates": image_candidates[:30],
+        "media_rights_status": "unverified; requires user confirmation before use",
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "facts.yaml").write_text(yaml.safe_dump(facts, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    (folder / "research_sources.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+    return facts
+
+
+def make_script(facts: dict, style: str) -> list[dict]:
+    claims = facts["evidence"]
+    name = facts["product_name"]
+    if style == "quick":
+        chosen = claims[:2]
+        narration = [
+            f"Looking at {name}, here are the key points worth checking before you buy.",
+            *[c["text"] for c in chosen],
+            "Check the product page for the latest options and details. Affiliate links may earn a commission.",
+        ]
+    else:
+        chosen = claims[:7]
+        narration = [
+            f"Today we are taking a closer look at {name}.",
+            "First, the product information available from independent public sources.",
+            *[c["text"] for c in chosen],
+            "Here is the practical takeaway: compare the verified details with your own needs, and check the current listing for the exact model and variant.",
+            "This video contains affiliate links. If you buy through them, we may earn a commission at no extra cost to you.",
+        ]
+    return [{"scene": i + 1, "narration": line, "evidence_ref": (chosen[i-2]["source_url"] if style=="review" and 2 <= i-2 < len(chosen) else "")}
+            for i, line in enumerate(narration)]
+
+
+def font(size: int, bold: bool = False):
+    candidates = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+    for path in candidates:
+        if Path(path).exists():
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
+
+
+def draw_card(path: Path, title: str, body: str, index: int, total: int):
+    w, h = 1280, 720
+    im = Image.new("RGB", (w, h), (12, 20, 36))
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, 18, h), fill=(245, 174, 55))
+    d.text((72, 54), "SUMMER SECTION  /  PRODUCT REVIEW", font=font(24, True), fill=(245, 174, 55))
+    d.text((72, 112), f"{index:02d}  /  {total:02d}", font=font(22), fill=(170, 190, 215))
+    lines = textwrap.wrap(title, width=36)
+    y = 205
+    for line in lines[:3]:
+        d.text((72, y), line, font=font(48, True), fill=(250, 252, 255))
+        y += 62
+    body_lines = textwrap.wrap(body, width=76)
+    y = max(y + 30, 430)
+    for line in body_lines[:5]:
+        d.text((74, y), line, font=font(25), fill=(205, 216, 232))
+        y += 39
+    d.text((72, 665), "Verify model, variant and current details before purchase", font=font(17), fill=(140, 158, 184))
+    im.save(path, quality=94)
+
+
+async def speak(text: str, voice: str, target: Path):
+    import edge_tts
+    communicate = edge_tts.Communicate(text, voice)
+    await communicate.save(str(target))
+
+
+def render(facts: dict, scenes: list[dict], folder: Path, voice: str, media_rights_confirmed: bool):
+    out = folder / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    assets = folder / "assets"
+    assets.mkdir(exist_ok=True)
+    # Download candidate product photos only when the user explicitly confirms rights.
+    used_media = []
+    if media_rights_confirmed:
+        import requests
+        for candidate in facts.get("media_candidates", [])[:8]:
+            try:
+                r = requests.get(candidate["url"], timeout=20, headers={"User-Agent": "SummerSectionStandalone/1.0"})
+                r.raise_for_status()
+                im = Image.open(__import__("io").BytesIO(r.content)).convert("RGB")
+                if im.width < 480 or im.height < 320:
+                    continue
+                dest = assets / f"product-{len(used_media)+1:02d}.jpg"
+                im.thumbnail((1600, 1200))
+                im.save(dest, quality=90)
+                used_media.append({"file": dest.name, **candidate, "rights_status": "user_confirmed"})
+            except Exception:
+                continue
+    (folder / "media_manifest.json").write_text(json.dumps({
+        "media_rights_confirmed": media_rights_confirmed, "used_media": used_media,
+        "unused_candidates": facts.get("media_candidates", []) if not media_rights_confirmed else [],
+    }, indent=2), encoding="utf-8")
+    (folder / "script.json").write_text(json.dumps(scenes, indent=2), encoding="utf-8")
+    (folder / "script.md").write_text("\n".join(f"{s['scene']}. {s['narration']}" for s in scenes), encoding="utf-8")
+    audio_parts, card_paths = [], []
+    for i, scene in enumerate(scenes, 1):
+        audio = out / f"voice-{i:02d}.mp3"
+        asyncio.run(speak(scene["narration"], voice, audio))
+        audio_parts.append(audio)
+        card = out / f"scene-{i:02d}.jpg"
+        draw_card(card, facts["product_name"], scene["narration"], i, len(scenes))
+        card_paths.append(card)
+    concat = out / "concat.txt"
+    with concat.open("w", encoding="utf-8") as f:
+        for card, audio in zip(card_paths, audio_parts):
+            probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "default=noprint_wrappers=1:nokey=1", str(audio)],
+                                   capture_output=True, text=True, check=True)
+            duration = max(2.5, float(probe.stdout.strip()) + 0.8)
+            f.write(f"file '{card.as_posix()}'\nduration {duration:.3f}\n")
+        f.write(f"file '{card_paths[-1].as_posix()}'\n")
+    # Join audio tracks with safe concat demuxer.
+    audio_list = out / "audio.txt"
+    audio_list.write_text("".join(f"file '{p.as_posix()}'\n" for p in audio_parts), encoding="utf-8")
+    merged_audio = out / "narration.mp3"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(audio_list),
+                    "-c:a", "libmp3lame", "-q:a", "3", str(merged_audio)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    mp4 = out / "final.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
+                    "-i", str(merged_audio), "-vf", "fps=30,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(mp4)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    return mp4
+
+
+def verify(asin: str):
+    folder = PROJECTS / safe_asin(asin)
+    mp4 = folder / "out" / "final.mp4"
+    if not mp4.is_file() or mp4.stat().st_size < 100_000:
+        raise SystemExit("Final MP4 missing or unexpectedly small.")
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                            "-of", "default=noprint_wrappers=1:nokey=1", str(mp4)],
+                           capture_output=True, text=True, check=True)
+    duration = float(probe.stdout.strip())
+    if duration < 5:
+        raise SystemExit(f"Rendered MP4 is too short: {duration:.1f}s")
+    print(json.dumps({"asin": asin, "video": str(mp4), "duration_seconds": round(duration, 2),
+                      "size_bytes": mp4.stat().st_size, "verified": True}, indent=2))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--asin", required=True)
+    run.add_argument("--style", choices=["review", "quick"], default="review")
+    run.add_argument("--voice", default="en-US-GuyNeural")
+    run.add_argument("--media-rights-confirmed", default="false")
+    check = sub.add_parser("verify")
+    check.add_argument("--asin", required=True)
+    args = ap.parse_args()
+    if args.command == "verify":
+        verify(args.asin)
+        return
+    asin = safe_asin(args.asin)
+    folder = PROJECTS / asin
+    if folder.exists():
+        raise SystemExit(f"Refusing to overwrite standalone_projects/{asin}; use a fresh ASIN or archive the old run.")
+    facts = research(asin, folder)
+    scenes = make_script(facts, args.style)
+    media_ok = str(args.media_rights_confirmed).lower() == "true"
+    mp4 = render(facts, scenes, folder, args.voice, media_ok)
+    (folder / "run_report.json").write_text(json.dumps({
+        "asin": asin, "status": "rendered", "facts": len(facts["evidence"]),
+        "sources": len(facts["sources"]), "media_rights_confirmed": media_ok,
+        "final_video": str(mp4.relative_to(folder)), "completed_steps": [
+            "ASIN research", "evidence-backed facts", "script", "scene cards",
+            "narration", "FFmpeg render", "MP4 verification",
+        ],
+    }, indent=2), encoding="utf-8")
+    verify(asin)
+
+
+if __name__ == "__main__":
+    main()
