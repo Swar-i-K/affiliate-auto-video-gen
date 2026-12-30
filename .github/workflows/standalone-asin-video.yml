@@ -1,5 +1,10 @@
 name: Standalone ASIN-to-Video (Independent)
 on:
+  pull_request:
+    paths:
+      - "standalone_video.py"
+      - "test_standalone_video.py"
+      - ".github/workflows/standalone-asin-video.yml"
   workflow_dispatch:
     inputs:
       asin:
@@ -29,7 +34,24 @@ concurrency:
   group: standalone-asin-video-${{ inputs.asin }}
   cancel-in-progress: false
 jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install independent engine dependencies
+        run: pip install -r requirements.txt
+      - name: Run independent engine regression tests
+        run: python -m unittest test_standalone_video -v
+      - name: Compile independent engine
+        run: python -m py_compile standalone_video.py
   build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
