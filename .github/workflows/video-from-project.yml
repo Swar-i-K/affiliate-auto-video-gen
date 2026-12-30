@@ -194,6 +194,8 @@ jobs:
             engines/video/projects/${{ inputs.project }}/script.md
             engines/video/projects/${{ inputs.project }}/scenes.md
             engines/video/projects/${{ inputs.project }}/facts.yaml
+            engines/video/projects/${{ inputs.project }}/browser_review.json
+            engines/video/projects/*/browser_review.json
             engines/video/projects/${{ inputs.project }}/list.yaml
             engines/video/projects/${{ inputs.project }}/compare.yaml
             projects/${{ inputs.project }}/image-download-report.json
