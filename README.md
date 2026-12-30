@@ -42,6 +42,14 @@ The first release sends available research reports, `facts.yaml`, `scenes.md`, a
 - `run_seo`: optional article branch
 - `video_project`: project folder name in the video agent
 
+
+## Browser-review handoff
+
+The manual browser checkpoint lives in `amazon-video-agent`, not in a visual template. Run its local `browser-review` command on the desktop to open the product page and complete any CAPTCHA yourself. The command writes a metadata-only `browser_review.json` (ASIN, navigation/checkpoint events and human review confirmation); it does not extract Amazon page content or download listing media.
+
+Place the resulting manifest beside the product's `facts.yaml` in `projects/<ASIN>/` before running this repository's cloud video workflow. The pipeline preserves that file when syncing project files into the video agent and includes product-level browser-review manifests in the generated artifact. The cloud runner does not attempt to open a visible browser or solve a challenge.
+
+
 ## Generate a video from a prepared project
 Use **Actions → Generate Video from Project** after a research run or your own verified project files have been committed. The workflow automatically downloads, validates and deduplicates configured image URLs into each product's ASIN assets folder; see [IMAGE_ASSETS.md](IMAGE_ASSETS.md). It supports a single-product review from `projects/<ASIN>/facts.yaml`, or a ranked list from `projects/<PROJECT_ID>/list.yaml` plus one `facts.yaml` and rights-cleared `assets/` folder per product. Ranked lists support 3–10 products, including 5, 7, and 10. See [SCRAPER_HANDOFF.md](SCRAPER_HANDOFF.md) for the exact file structure, research rules, and handoff prompt guidance. The workflow defaults to the configured Inworld female voice; paid TTS providers are not silently selected as fallbacks.
 
