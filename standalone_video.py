@@ -25,8 +25,7 @@ from app import web_search
 ROOT = Path(__file__).resolve().parent
 PROJECTS = ROOT / "standalone_projects"
 ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
-AMAZON_HOSTS = {"amazon.com", "www.amazon.com"}
-BLOCKED = {"amazon.com", "www.amazon.com", "m.amazon.com", "amzn.to"}
+BLOCKED = {"amazon.com", "www.amazon.com", "m.amazon.com", "amzn.to", "a.co"}
 
 
 def clean(value: str) -> str:
@@ -43,7 +42,7 @@ def safe_asin(value: str) -> str:
 def source_allowed(url: str) -> bool:
     p = urlparse(url)
     host = (p.hostname or "").lower().rstrip(".")
-    return p.scheme == "https" and host not in BLOCKED and not host.endswith(".amazon.com")
+    return (p.scheme == "https" and host not in BLOCKED and not host.endswith(".amazon.com") and not re.match(r"^(?:www\.)?amazon\.[a-z.]+$", host) and not host.endswith((".amzn.to", ".a.co")))
 
 
 def research(asin: str, folder: Path) -> dict:
@@ -189,10 +188,15 @@ def render(facts: dict, scenes: list[dict], folder: Path, voice: str, media_righ
         import requests
         for candidate in facts.get("media_candidates", [])[:8]:
             try:
+                web_search._check_public(candidate["url"])
                 r = requests.get(candidate["url"], timeout=20, headers={"User-Agent": "SummerSectionStandalone/1.0"})
                 r.raise_for_status()
+                if len(r.content) > 20 * 1024 * 1024:
+                    continue
+                im = Image.open(__import__("io").BytesIO(r.content))
+                im.verify()
                 im = Image.open(__import__("io").BytesIO(r.content)).convert("RGB")
-                if im.width < 480 or im.height < 320:
+                if im.width < 480 or im.height < 320 or im.width * im.height > 40_000_000:
                     continue
                 dest = assets / f"product-{len(used_media)+1:02d}.jpg"
                 im.thumbnail((1600, 1200))
