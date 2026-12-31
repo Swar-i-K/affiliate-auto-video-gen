@@ -145,6 +145,8 @@ def _is_challenge_page(text: str) -> bool:
         "captcha", "unusual traffic", "automated requests", "verify you are human",
         "robot check", "access denied", "temporarily blocked", "consent.google.com",
         "security check", "too many requests", "anomaly detected", "prove you are not",
+        "unfortunately, bots use duckduckgo too", "select all squares containing a duck",
+        "select all images containing", "complete the following challenge",
     )
     return any(marker in low for marker in markers)
 
@@ -265,6 +267,13 @@ def _asin_result_is_relevant(title: str, description: str, query: str) -> bool:
     visible = f"{title or ''} {description or ''}"
     return bool(re.search(rf"(?<![A-Z0-9]){re.escape(asin)}(?![A-Z0-9])", visible, re.I))
 
+def _bing_organic_link_count(html: str) -> int:
+    """Count raw organic Bing result links before exact-ASIN relevance filtering."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    links = soup.select("li.b_algo h2 a[href], #b_results h2 a[href], main h2 a[href]")
+    return len(links)
+
+
 def _parse_bing_html(html: str, count: int, source: str = "bing", query: str | None = None) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []
@@ -342,18 +351,22 @@ def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
                         "http_status": response.status_code, "result_count": 0,
                         "debug": debug,
                         "error": "Search page presented a challenge or access-denied response"}
+        raw_link_count = _bing_organic_link_count(body)
         hits = _parse_bing_html(body, count, query=query)
         if hits:
-            status = "ok"
+            status, error = "ok", ""
+        elif raw_link_count and re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I):
+            status = "no_relevant_results"
+            error = "Bing organic results were parsed, but none contained the exact requested ASIN; results were safely rejected"
         elif "there are no results" in body.lower() or "no results found" in body.lower():
-            status = "no_results"
+            status, error = "no_results", ""
         else:
             status = "parse_error"
+            error = "HTML loaded but no recognized organic result links were parsed"
         return hits, {"provider": "bing", "status": status,
                       "http_status": response.status_code, "result_count": len(hits),
-                      **({"debug": debug,
-                          "error": "HTML loaded but no recognized organic result links were parsed"}
-                         if status == "parse_error" else {})}
+                      "raw_organic_link_count": raw_link_count,
+                      **({"debug": debug, "error": error} if error else {})}
     except Exception as exc:
         return [], {"provider": "bing", "status": "unavailable",
                     "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
@@ -429,17 +442,28 @@ def _browser_search(query: str, count: int) -> tuple[list[dict], dict]:
                                     if len(found) >= count:
                                         break
                         else:
+                            raw_link_count = _bing_organic_link_count(html)
                             found = _parse_bing_html(html, count, source=f"bing_{browser_name}", query=query)
                         # Search pages sometimes repeat the same URL in sponsored and organic areas.
                         known = {x["url"] for x in hits}
                         found = [x for x in found if x["url"] not in known]
                         hits.extend(found)
+                        if found:
+                            engine_status, engine_error = "ok", ""
+                        elif provider != "google" and raw_link_count and re.search(
+                            r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I
+                        ):
+                            engine_status = "no_relevant_results"
+                            engine_error = "Organic results were parsed, but none contained the exact requested ASIN; results were safely rejected"
+                        else:
+                            engine_status = "parse_error"
+                            engine_error = "Browser loaded a page but no organic result links were parsed"
                         diagnostics.append({
                             "provider": f"{provider}_{browser_name}",
-                            "status": "ok" if found else "parse_error",
+                            "status": engine_status,
                             "http_status": status_code, "result_count": len(found),
-                            **({"error": "Browser loaded a page but no organic result links were parsed"}
-                               if not found else {}),
+                            **({"raw_organic_link_count": raw_link_count} if provider != "google" else {}),
+                            **({"error": engine_error} if engine_error else {}),
                         })
                     except Exception as exc:
                         diagnostics.append({
