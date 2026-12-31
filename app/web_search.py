@@ -156,7 +156,7 @@ def _search_page_debug(html: str, final_url: str, status_code: int, provider: st
     visible = BeautifulSoup(html or "", "html.parser")
     for node in visible(["script", "style", "noscript", "svg"]):
         node.decompose()
-    text = re.sub(r"\\s+", " ", visible.get_text(" ", strip=True))[:900]
+    text = re.sub(r"\s+", " ", visible.get_text(" ", strip=True))[:900]
     selectors = {
         "ddg_result": ".result", "ddg_result_link": "a.result__a",
         "ddg_testid": "[data-testid='result-title-a']",
@@ -171,9 +171,11 @@ def _search_page_debug(html: str, final_url: str, status_code: int, provider: st
         except Exception:
             counts[name] = -1
     # Do not retain scripts, form fields, cookies, or the full provider response.
+    for node in soup(["form", "input", "button", "textarea", "select"]):
+        node.decompose()
     excerpt = str(soup)[:1200]
-    excerpt = re.sub(r"(?is)<(script|style|noscript).*?</\\1>", "", excerpt)
-    excerpt = re.sub(r"(?i)(value|token|nonce|csrf)=['\"][^'\"]*['\"]", r"\\1=[redacted]", excerpt)
+    excerpt = re.sub(r"(?is)<(script|style|noscript).*?</\1>", "", excerpt)
+    excerpt = re.sub(r"(?i)(value|token|nonce|csrf)=['\"][^'\"]*['\"]", r"\1=[redacted]", excerpt)
     return {
         "provider": provider, "http_status": status_code, "final_url": final_url[:500],
         "content_length": len(html or ""), "page_title": title[:180],
