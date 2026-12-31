@@ -45,6 +45,22 @@ def source_allowed(url: str) -> bool:
     return (p.scheme == "https" and host not in BLOCKED and not host.endswith(".amazon.com") and not re.match(r"^(?:www\.)?amazon\.[a-z.]+$", host) and not host.endswith((".amzn.to", ".a.co")))
 
 
+RESEARCH_ONLY_FILES = {
+    "search_diagnostics.json", "search_candidates.json",
+    "research_sources.json", "research_debug.json",
+}
+
+
+def is_retryable_research_folder(folder: Path) -> bool:
+    """Allow retry only when a previous run left research diagnostics and no project output."""
+    if not folder.is_dir():
+        return False
+    entries = list(folder.iterdir())
+    return bool(entries) and all(
+        entry.is_file() and entry.name in RESEARCH_ONLY_FILES for entry in entries
+    )
+
+
 def _descriptive_page_title(value: str) -> bool:
     """Reject generic titles before using page-body ASIN mentions as identity evidence."""
     title = clean(value)
@@ -418,8 +434,8 @@ def main():
         return
     asin = safe_asin(args.asin)
     folder = PROJECTS / asin
-    if folder.exists():
-        raise SystemExit(f"Refusing to overwrite standalone_projects/{asin}; use a fresh ASIN or archive the old run.")
+    if folder.exists() and not is_retryable_research_folder(folder):
+        raise SystemExit(f"Refusing to overwrite standalone_projects/{asin}; use a fresh ASIN or archive the old run. Research-only diagnostic folders may be retried safely.")
     facts = research(asin, folder)
     scenes = make_script(facts, args.style)
     media_ok = str(args.media_rights_confirmed).lower() == "true"
