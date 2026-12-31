@@ -100,16 +100,16 @@ class StandaloneVideoTests(unittest.TestCase):
             "text": "This page does not identify the requested product.",
             "product": {},
         }
-        with tempfile.TemporaryDirectory() as tmp, \
-             patch("standalone_video.web_search.search_detailed", return_value={"results": hits, "diagnostics": []}), \
-             patch("standalone_video.web_search.fetch", return_value=page):
-            with self.assertRaisesRegex(RuntimeError, "research_debug.json"):
-                research(asin, Path(tmp))
-        folder = Path(tmp)
-        self.assertTrue((folder / "search_diagnostics.json").is_file())
-        self.assertTrue((folder / "search_candidates.json").is_file())
-        self.assertTrue((folder / "research_sources.json").is_file())
-        self.assertTrue((folder / "research_debug.json").is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with patch("standalone_video.web_search.search_detailed", return_value={"results": hits, "diagnostics": []}), \
+                 patch("standalone_video.web_search.fetch", return_value=page):
+                with self.assertRaisesRegex(RuntimeError, "research_debug.json"):
+                    research(asin, folder)
+            self.assertTrue((folder / "search_diagnostics.json").is_file())
+            self.assertTrue((folder / "search_candidates.json").is_file())
+            self.assertTrue((folder / "research_sources.json").is_file())
+            self.assertTrue((folder / "research_debug.json").is_file())
 
     def test_only_research_diagnostic_folder_is_safe_to_retry(self):
         with tempfile.TemporaryDirectory() as tmp:
