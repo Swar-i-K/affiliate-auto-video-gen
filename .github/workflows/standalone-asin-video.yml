@@ -79,6 +79,16 @@ jobs:
           fi
       - name: Install Playwright Chromium fallback
         run: python -m playwright install --with-deps chromium
+      - name: Verify branded Google Chrome launch
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as playwright:
+              browser = playwright.chromium.launch(channel="chrome", headless=True)
+              print(f"Google Chrome launched successfully; version={browser.version}")
+              browser.close()
+          PY
       - name: Validate ASIN and build from zero
         env:
           ASIN: ${{ inputs.asin }}
