@@ -177,7 +177,7 @@ def _search_page_debug(html: str, final_url: str, status_code: int, provider: st
     excerpt = re.sub(r"(?is)<(script|style|noscript).*?</\1>", "", excerpt)
     excerpt = re.sub(r"(?i)(value|token|nonce|csrf)=['\"][^'\"]*['\"]", r"\1=[redacted]", excerpt)
     return {
-        "provider": provider, "http_status": status_code, "final_url": final_url[:500],
+        "provider": provider, "http_status": status_code, "final_url": (final_url if isinstance(final_url, str) else "")[:500],
         "content_length": len(html or ""), "page_title": title[:180],
         "selector_counts": counts, "visible_text_prefix": text,
         "html_excerpt": excerpt[:1200],
@@ -281,12 +281,12 @@ def _parse_bing_html(html: str, count: int, source: str = "bing", query: str | N
         url = _normalize_search_url(raw_url)
         if not url.startswith(("https://", "http://")) or url in seen:
             continue
-        seen.add(url)
         snippet = item.select_one(".b_caption p, .b_snippet, p")
         title = link.get_text(" ", strip=True)
         description = snippet.get_text(" ", strip=True) if snippet else ""
         if query and not _asin_result_is_relevant(title, description, query):
             continue
+        seen.add(url)
         result = {"title": title, "url": url, "description": description, "source": source}
         if raw_url != url:
             result["raw_url"] = raw_url
