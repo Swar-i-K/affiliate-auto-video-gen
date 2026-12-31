@@ -6,7 +6,7 @@ This is a separate workflow and code path: **Actions → Standalone ASIN-to-Vide
 
 Enter a new 10-character ASIN. The system creates `standalone_projects/<ASIN>/` from zero and automatically:
 1. Searches public non-Amazon sources for ASIN identity, manufacturer information and manuals using the optional Brave API, DuckDuckGo HTML, and Bing HTML.
-2. For exact-ASIN searches, also opens public Google/Bing results in a Playwright-controlled Chrome browser when available, falling back to Playwright Chromium. It aggregates independent results and records provider diagnostics instead of disguising parser failures as zero results.
+2. For exact-ASIN searches, also opens public Google/Bing results in Playwright-controlled Google Chrome Stable. The workflow installs Chrome if the runner does not already have it; Playwright Chromium remains the browser fallback. It aggregates independent results and records provider diagnostics instead of disguising parser failures as zero results.
 3. Extracts source-backed product statements and writes `facts.yaml` plus source records.
 4. Creates a narration script and scene plan.
 5. Discovers product image candidates from source-page metadata.
@@ -35,7 +35,7 @@ The workflow uploads this folder as a GitHub Actions artifact. It does not commi
 ## Required secrets
 
 - `BRAVE_SEARCH_API_KEY` is optional; when configured, Brave results are combined with DuckDuckGo and Bing.
-- No Google/Chrome API key is required. The workflow installs Playwright Chromium; the code tries an installed Google Chrome channel first and falls back to Playwright Chromium for browser-based Google/Bing results pages.
+- No Google/Chrome API key is required. The workflow ensures Google Chrome Stable is installed, then installs Playwright Chromium as a fallback. The research code launches the branded Chrome channel first and uses Playwright Chromium only if Chrome cannot launch.
 - `GROQ_API_KEY` is currently reserved for later script-quality enrichment; this first independent version uses deterministic evidence-only narration and does not require it.
 
 ## Honest limitation
