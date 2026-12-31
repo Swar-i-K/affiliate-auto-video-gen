@@ -58,6 +58,41 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(hits[0]["url"], target)
         self.assertEqual(hits[0]["raw_url"], tracking)
 
+
+    def test_duckduckgo_parser_supports_testid_result_markup(self):
+        html = """
+        <article data-testid="result">
+          <a data-testid="result-title-a" href="https://maker.example/widget">Widget product</a>
+          <div data-testid="result-snippet">Manufacturer product details</div>
+        </article>
+        """
+        hits = web_search._parse_ddg_html(html, 5)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["title"], "Widget product")
+        self.assertEqual(hits[0]["url"], "https://maker.example/widget")
+
+    def test_bing_parser_supports_results_container_without_b_algo_class(self):
+        html = """
+        <ol id="b_results">
+          <li><h2><a href="https://maker.example/widget">B0GJS2MBLV product guide</a></h2>
+          <p>Details for ASIN B0GJS2MBLV</p></li>
+        </ol>
+        """
+        hits = web_search._parse_bing_html(html, 5, query="B0GJS2MBLV product guide")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["url"], "https://maker.example/widget")
+
+    def test_search_page_debug_is_bounded_and_reports_selector_counts(self):
+        html = "<html><head><title>Search page</title></head><body>" + ("visible result " * 500) + "</body></html>"
+        debug = web_search._search_page_debug(html, "https://search.example/", 200, "test")
+        self.assertEqual(debug["page_title"], "Search page")
+        self.assertIn("bing_result", debug["selector_counts"])
+        self.assertLessEqual(len(debug["visible_text_prefix"]), 900)
+        self.assertLessEqual(len(debug["html_excerpt"]), 1200)
+
+    def test_challenge_detection_includes_security_checks(self):
+        self.assertTrue(web_search._is_challenge_page("Security check: prove you are not a robot"))
+
     @patch("app.web_search.socket.getaddrinfo")
     def test_private_addresses_are_rejected(self, getaddrinfo):
         getaddrinfo.return_value = [(None, None, None, None, ("127.0.0.1", 80))]
