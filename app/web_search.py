@@ -1,9 +1,8 @@
 """Free, GitHub-Actions-native web search and page extraction.
 
-Primary search: DuckDuckGo HTML (no API key).
-Optional search: Brave Search when BRAVE_SEARCH_API_KEY is configured.
+Search: optional Brave API, DuckDuckGo and Bing HTML, then a visible-policy Playwright Chrome/Chromium browser fallback.
 Page fetch: requests + BeautifulSoup, with optional Playwright rendering for JS pages.
-This is a polite public-page extractor, not an anti-bot bypass or authenticated browser.
+This uses public pages only; it does not solve CAPTCHAs, log in, or bypass access controls.
 """
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ import os
 import re
 import socket
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -113,32 +112,42 @@ def _clean_text(soup: BeautifulSoup) -> str:
     return re.sub(r"\n{3,}", "\n\n", soup.get_text("\n", strip=True))[:30000]
 
 
-def _brave_search(query: str, count: int) -> list[dict]:
+def _brave_search(query: str, count: int) -> tuple[list[dict], dict]:
     key = os.getenv("BRAVE_SEARCH_API_KEY")
     if not key:
-        return []
-    response = requests.get(
-        BRAVE, params={"q": query, "count": min(max(count, 1), 20)},
-        headers={"X-Subscription-Token": key, "Accept": "application/json",
-                 "User-Agent": USER_AGENT}, timeout=TIMEOUT,
-    )
-    response.raise_for_status()
-    data = response.json()
-    return [
-        {"title": item.get("title", ""), "url": item.get("url", ""),
-         "description": item.get("description", ""), "source": "brave"}
-        for item in data.get("web", {}).get("results", [])
-        if item.get("url")
-    ]
+        return [], {"provider": "brave", "status": "not_configured", "result_count": 0}
+    try:
+        response = requests.get(
+            BRAVE, params={"q": query, "count": min(max(count, 1), 20)},
+            headers={"X-Subscription-Token": key, "Accept": "application/json",
+                     "User-Agent": USER_AGENT}, timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        data = response.json()
+        hits = [
+            {"title": item.get("title", ""), "url": item.get("url", ""),
+             "description": item.get("description", ""), "source": "brave"}
+            for item in data.get("web", {}).get("results", [])
+            if item.get("url")
+        ]
+        return hits, {"provider": "brave", "status": "ok" if hits else "no_results",
+                      "http_status": response.status_code, "result_count": len(hits)}
+    except Exception as exc:
+        return [], {"provider": "brave", "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
 
 
-def _ddg_search(query: str, count: int) -> list[dict]:
-    response = requests.get(
-        DDG, params={"q": query}, headers={"User-Agent": USER_AGENT,
-        "Accept": "text/html"}, timeout=TIMEOUT,
+def _is_challenge_page(text: str) -> bool:
+    low = (text or "").lower()
+    markers = (
+        "captcha", "unusual traffic", "automated requests", "verify you are human",
+        "robot check", "access denied", "temporarily blocked", "consent.google.com",
     )
-    response.raise_for_status()
-    soup = BeautifulSoup(response.text, "html.parser")
+    return any(marker in low for marker in markers)
+
+
+def _parse_ddg_html(html: str, count: int) -> list[dict]:
+    soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []
     for item in soup.select(".result"):
         link = item.select_one("a.result__a")
@@ -149,8 +158,7 @@ def _ddg_search(query: str, count: int) -> list[dict]:
             url = "https:" + url
         snippet = item.select_one(".result__snippet")
         results.append({
-            "title": link.get_text(" ", strip=True),
-            "url": url,
+            "title": link.get_text(" ", strip=True), "url": url,
             "description": snippet.get_text(" ", strip=True) if snippet else "",
             "source": "duckduckgo",
         })
@@ -159,27 +167,262 @@ def _ddg_search(query: str, count: int) -> list[dict]:
     return results
 
 
-def search(query: str, count: int = 8) -> list[dict]:
-    """Search without a paid key; Brave is an optional preferred provider."""
+def _parse_bing_html(html: str, count: int, source: str = "bing") -> list[dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    results: list[dict] = []
+    for item in soup.select("li.b_algo"):
+        link = item.select_one("h2 a[href]") or item.select_one("a[href]")
+        if not link:
+            continue
+        url = link.get("href", "")
+        if not url.startswith(("https://", "http://")):
+            continue
+        snippet = item.select_one(".b_caption p") or item.select_one("p")
+        results.append({
+            "title": link.get_text(" ", strip=True), "url": url,
+            "description": snippet.get_text(" ", strip=True) if snippet else "",
+            "source": source,
+        })
+        if len(results) >= min(max(count, 1), 20):
+            break
+    return results
+
+
+def _ddg_search(query: str, count: int) -> tuple[list[dict], dict]:
+    try:
+        response = requests.get(
+            DDG, params={"q": query}, headers={"User-Agent": USER_AGENT,
+            "Accept": "text/html"}, timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        body = response.text or ""
+        if _is_challenge_page(body):
+            return [], {"provider": "duckduckgo", "status": "blocked",
+                        "http_status": response.status_code, "result_count": 0,
+                        "error": "Search page presented a challenge or access-denied response"}
+        hits = _parse_ddg_html(body, count)
+        if hits:
+            status = "ok"
+        elif "no results" in body.lower() or "no result" in body.lower():
+            status = "no_results"
+        else:
+            status = "parse_error"
+        return hits, {"provider": "duckduckgo", "status": status,
+                      "http_status": response.status_code, "result_count": len(hits),
+                      **({"error": "HTML loaded but no known result elements were parsed"}
+                         if status == "parse_error" else {})}
+    except Exception as exc:
+        return [], {"provider": "duckduckgo", "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
+
+
+def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
+    try:
+        response = requests.get(
+            "https://www.bing.com/search",
+            params={"q": query, "count": min(max(count, 1), 20)},
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html"}, timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        body = response.text or ""
+        if _is_challenge_page(body):
+            return [], {"provider": "bing", "status": "blocked",
+                        "http_status": response.status_code, "result_count": 0,
+                        "error": "Search page presented a challenge or access-denied response"}
+        hits = _parse_bing_html(body, count)
+        if hits:
+            status = "ok"
+        elif "there are no results" in body.lower() or "no results found" in body.lower():
+            status = "no_results"
+        else:
+            status = "parse_error"
+        return hits, {"provider": "bing", "status": status,
+                      "http_status": response.status_code, "result_count": len(hits),
+                      **({"error": "HTML loaded but no known result elements were parsed"}
+                         if status == "parse_error" else {})}
+    except Exception as exc:
+        return [], {"provider": "bing", "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
+
+
+def _browser_search(query: str, count: int) -> tuple[list[dict], dict]:
+    """Search public SERPs in a real browser engine; never solve or evade challenges."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        return [], {"provider": "chrome_chromium", "status": "unavailable",
+                    "error": f"Playwright is not installed: {str(exc)[:120]}", "result_count": 0}
+
+    hits: list[dict] = []
+    diagnostics: list[dict] = []
+    try:
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+                browser_name = "chrome"
+            except Exception:
+                browser = p.chromium.launch(headless=True)
+                browser_name = "playwright_chromium"
+            try:
+                page = browser.new_page(user_agent=USER_AGENT)
+                page.set_default_navigation_timeout(35000)
+                page.set_default_timeout(10000)
+
+                def guard_route(route):
+                    try:
+                        request_url = route.request.url
+                        if request_url.startswith(("http://", "https://")):
+                            _check_public(request_url)
+                        route.continue_()
+                    except Exception:
+                        route.abort()
+
+                page.route("**/*", guard_route)
+                engines = [
+                    ("google", f"https://www.google.com/search?q={quote_plus(query)}&num={min(max(count, 1), 20)}"),
+                    ("bing_browser", f"https://www.bing.com/search?q={quote_plus(query)}&count={min(max(count, 1), 20)}"),
+                ]
+                for provider, url in engines:
+                    if len(hits) >= count:
+                        break
+                    try:
+                        response = page.goto(url, wait_until="domcontentloaded")
+                        status_code = response.status if response else None
+                        page.wait_for_timeout(900)
+                        html = page.content()
+                        if _is_challenge_page(html):
+                            diagnostics.append({
+                                "provider": f"{provider}_{browser_name}", "status": "blocked",
+                                "http_status": status_code, "result_count": 0,
+                                "error": "Browser received a challenge or access-denied page",
+                            })
+                            continue
+                        if provider == "google":
+                            soup = BeautifulSoup(html, "html.parser")
+                            found = []
+                            for link in soup.select("a"):
+                                heading = link.select_one("h3")
+                                href = link.get("href", "")
+                                if heading and href.startswith(("https://", "http://")):
+                                    parent = link.parent
+                                    snippet = parent.get_text(" ", strip=True) if parent else ""
+                                    found.append({
+                                        "title": heading.get_text(" ", strip=True), "url": href,
+                                        "description": snippet[:500], "source": f"google_{browser_name}",
+                                    })
+                                    if len(found) >= count:
+                                        break
+                        else:
+                            found = _parse_bing_html(html, count, source=f"bing_{browser_name}")
+                        # Search pages sometimes repeat the same URL in sponsored and organic areas.
+                        known = {x["url"] for x in hits}
+                        found = [x for x in found if x["url"] not in known]
+                        hits.extend(found)
+                        diagnostics.append({
+                            "provider": f"{provider}_{browser_name}",
+                            "status": "ok" if found else "parse_error",
+                            "http_status": status_code, "result_count": len(found),
+                            **({"error": "Browser loaded a page but no organic result links were parsed"}
+                               if not found else {}),
+                        })
+                    except Exception as exc:
+                        diagnostics.append({
+                            "provider": f"{provider}_{browser_name}", "status": "unavailable",
+                            "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+                            "result_count": 0,
+                        })
+            finally:
+                browser.close()
+    except Exception as exc:
+        diagnostics.append({
+            "provider": "chrome_chromium", "status": "unavailable",
+            "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0,
+        })
+    return hits[:max(1, count)], {
+        "provider": "browser_fallback",
+        "status": "ok" if hits else "unavailable",
+        "result_count": len(hits),
+        "engines": diagnostics,
+    }
+
+
+def search_detailed(query: str, count: int = 8) -> dict:
+    """Aggregate public search providers and return diagnostics rather than fake empty hits."""
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty")
-    errors = []
+    count = min(max(int(count), 1), 20)
+    diagnostics: list[dict] = []
+    provider_hits: list[tuple[str, list[dict]]] = []
+
+    attempts = []
     if os.getenv("BRAVE_SEARCH_API_KEY"):
-        try:
-            hits = _brave_search(query.strip(), count)
-            if hits:
-                return hits
-        except requests.RequestException as exc:
-            errors.append(f"Brave: {exc}")
-    try:
-        hits = _ddg_search(query.strip(), count)
+        attempts.append(_brave_search)
+    attempts.extend([_ddg_search, _bing_search])
+    for provider_fn in attempts:
+        hits, diagnostic = provider_fn(query.strip(), count)
+        diagnostics.append(diagnostic)
         if hits:
-            return hits
-        return [{"status": "no_results", "provider": "duckduckgo",
-                 "message": "The search page returned no parseable results; try again later or inspect the source directly."}]
-    except requests.RequestException as exc:
-        errors.append(f"DuckDuckGo: {exc}")
-    return [{"status": "search_unavailable", "message": "; ".join(errors)}]
+            provider_hits.append((diagnostic["provider"], hits))
+
+    merged: list[dict] = []
+    seen: set[str] = set()
+    # Round-robin across providers so one provider cannot crowd out independent sources.
+    max_rows = max((len(items) for _, items in provider_hits), default=0)
+    for index in range(max_rows):
+        for _, items in provider_hits:
+            if index >= len(items):
+                continue
+            hit = items[index]
+            url = hit.get("url", "")
+            if not url.startswith(("https://", "http://")) or url in seen:
+                continue
+            seen.add(url)
+            merged.append(hit)
+            if len(merged) >= count:
+                break
+        if len(merged) >= count:
+            break
+
+    # Exact-ASIN queries always get a browser pass, even when static HTML returned links:
+    # this helps recover when one SERP parser only captured low-value or redirected results.
+    asin_query = bool(re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I))
+    if asin_query or len(merged) < count:
+        browser_hits, browser_diagnostic = _browser_search(query.strip(), count)
+        diagnostics.append(browser_diagnostic)
+        for hit in browser_hits:
+            url = hit.get("url", "")
+            if url.startswith(("https://", "http://")) and url not in seen:
+                seen.add(url)
+                merged.append(hit)
+            if len(merged) >= count:
+                break
+
+    return {"query": query, "results": merged[:count], "diagnostics": diagnostics}
+
+
+def search(query: str, count: int = 8) -> list[dict]:
+    """Compatibility wrapper returning only public search hits (never placeholder URLs)."""
+    return search_detailed(query, count)["results"]
+
+
+def summarize_search_diagnostics(diagnostics: list[dict]) -> str:
+    """Compact, secret-free diagnostics suitable for GitHub Actions logs."""
+    parts = []
+    for item in diagnostics:
+        provider = item.get("provider", "unknown")
+        status = item.get("status", "unknown")
+        count = item.get("result_count", 0)
+        detail = item.get("error", "")
+        if item.get("http_status") is not None:
+            detail = f"HTTP {item['http_status']}" + (f"; {detail}" if detail else "")
+        if provider == "browser_fallback" and item.get("engines"):
+            nested = ", ".join(
+                f"{x.get('provider')}={x.get('status')}({x.get('result_count', 0)})"
+                for x in item["engines"]
+            )
+            detail = f"{detail}; {nested}" if detail else nested
+        parts.append(f"{provider}={status}({count})" + (f": {detail}" if detail else ""))
+    return "; ".join(parts) if parts else "no providers were attempted"
 
 
 def _fetch_static(url: str) -> dict:
@@ -292,10 +535,10 @@ def extract_product(url: str, render_js: bool | None = None) -> dict:
 
 
 def research(query: str, count: int = 8, fetch_top: int = 3) -> dict:
-    """Search and fetch a small, bounded set of public source pages for a research brief."""
-    hits = search(query, count)
+    """Search and fetch a small, bounded set of public source pages with provider diagnostics."""
+    result = search_detailed(query, count)
     pages = []
-    for hit in hits:
+    for hit in result["results"]:
         url = hit.get("url", "")
         if not url.startswith(("https://", "http://")) or len(pages) >= max(0, min(fetch_top, 5)):
             continue
@@ -303,7 +546,12 @@ def research(query: str, count: int = 8, fetch_top: int = 3) -> dict:
             pages.append(fetch(url))
         except Exception as exc:
             pages.append({"url": url, "extraction_status": "failed", "error": str(exc)})
-    return {"query": query, "search_results": hits, "fetched_sources": pages}
+    return {
+        "query": query,
+        "search_results": result["results"],
+        "search_diagnostics": result["diagnostics"],
+        "fetched_sources": pages,
+    }
 
 
 if __name__ == "__main__":
