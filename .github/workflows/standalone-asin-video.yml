@@ -4,6 +4,7 @@ on:
     paths:
       - "standalone_video.py"
       - "app/web_search.py"
+      - "app/test_web_search.py"
       - "test_standalone_video.py"
       - "STANDALONE-VIDEO.md"
       - ".github/workflows/standalone-asin-video.yml"
@@ -47,7 +48,7 @@ jobs:
       - name: Install independent engine dependencies
         run: pip install -r requirements.txt
       - name: Run independent engine regression tests
-        run: python -m unittest test_standalone_video -v
+        run: python -m unittest test_standalone_video app.test_web_search -v
       - name: Compile independent research and video engines
         run: python -m py_compile app/web_search.py standalone_video.py
   build:
