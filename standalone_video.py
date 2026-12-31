@@ -222,7 +222,8 @@ def research(asin: str, folder: Path) -> dict:
             "no exact identifier match in relevant result/page evidence. "
             "No product identity or video was fabricated. "
             f"Search-provider diagnostics: {diagnostics_text}. "
-            f"Candidate and page details were saved to {folder}."
+            f"Candidate and page details were saved to {folder} "
+            "(research_debug.json, search_candidates.json, research_sources.json)."
         )
 
     # Product identity and claims must come from ASIN-matched sources, not unrelated hits.
