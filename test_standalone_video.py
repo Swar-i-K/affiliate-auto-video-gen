@@ -99,7 +99,7 @@ class StandaloneVideoTests(unittest.TestCase):
                  "provider": "bing", "status": "parse_error", "result_count": 0})), \
              patch("app.web_search._browser_search", return_value=([browser_hit], {
                  "provider": "browser_fallback", "status": "ok", "result_count": 1})) as browser:
-            result = web_search.search_detailed('"B0GJS2MBLV" product', 8)
+            result = web_search.search_detailed('"B0GJS2MBLV" product', 8, browser_fallback=True)
         browser.assert_called_once()
         self.assertEqual(result["results"][0]["source"], "google_chrome")
         self.assertTrue(any(
@@ -140,7 +140,7 @@ class StandaloneVideoTests(unittest.TestCase):
                  "provider": "bing", "status": "no_results", "result_count": 0})), \
              patch("app.web_search._browser_search", return_value=([], {
                  "provider": "browser_fallback", "status": "unavailable", "result_count": 0})):
-            result = web_search.search_detailed("a genuinely obscure product", 8)
+            result = web_search.search_detailed("a genuinely obscure product", 8, browser_fallback=True)
         self.assertEqual(result["results"], [])
         self.assertTrue(all("url" not in item for item in result["results"]))
         self.assertGreaterEqual(len(result["diagnostics"]), 3)
