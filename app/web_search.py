@@ -304,7 +304,7 @@ def _ddg_search(query: str, count: int) -> tuple[list[dict], dict]:
         )
         response.raise_for_status()
         body = response.text or ""
-        debug = _search_page_debug(body, response.url, response.status_code, "duckduckgo")
+        debug = _search_page_debug(body, getattr(response, "url", DDG), response.status_code, "duckduckgo")
         if _is_challenge_page(body):
             return [], {"provider": "duckduckgo", "status": "blocked",
                         "http_status": response.status_code, "result_count": 0,
@@ -336,7 +336,7 @@ def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
         )
         response.raise_for_status()
         body = response.text or ""
-        debug = _search_page_debug(body, response.url, response.status_code, "bing")
+        debug = _search_page_debug(body, getattr(response, "url", "https://www.bing.com/search"), response.status_code, "bing")
         if _is_challenge_page(body):
             return [], {"provider": "bing", "status": "blocked",
                         "http_status": response.status_code, "result_count": 0,
