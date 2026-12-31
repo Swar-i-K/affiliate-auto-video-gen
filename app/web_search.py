@@ -6,13 +6,15 @@ This uses public pages only; it does not solve CAPTCHAs, log in, or bypass acces
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import ipaddress
 import json
 import os
 import re
 import socket
 import time
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -167,22 +169,74 @@ def _parse_ddg_html(html: str, count: int) -> list[dict]:
     return results
 
 
-def _parse_bing_html(html: str, count: int, source: str = "bing") -> list[dict]:
+
+def _normalize_search_url(url: str) -> str:
+    """Unwrap Bing's client-side tracking redirect without fetching the Bing interstitial."""
+    try:
+        parsed = urlparse(unquote(url))
+        host = (parsed.hostname or "").lower()
+        if not (host == "bing.com" or host.endswith(".bing.com")):
+            return url
+        if not parsed.path.startswith("/ck/a"):
+            return url
+        params = parse_qs(parsed.query)
+        encoded = (params.get("u") or [""])[0]
+        if not encoded:
+            return url
+        if encoded.startswith("a1"):
+            encoded = encoded[2:]
+        encoded += "=" * (-len(encoded) % 4)
+        decoded = base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8")
+        destination = urlparse(decoded)
+        destination_host = (destination.hostname or "").lower()
+        if (destination.scheme not in ("http", "https") or not destination_host
+                or destination.username or destination.password
+                or destination_host == "bing.com" or destination_host.endswith(".bing.com")
+                or destination_host.endswith(".localhost") or destination_host.endswith(".local")):
+            return url
+        try:
+            if not ipaddress.ip_address(destination_host).is_global:
+                return url
+        except ValueError:
+            pass
+        return decoded
+    except (ValueError, UnicodeError, binascii.Error):
+        return url
+
+
+def _asin_result_is_relevant(title: str, description: str, query: str) -> bool:
+    """For ASIN searches, only keep SERP entries that visibly carry the exact identifier."""
+    match = re.search(r"(?<![A-Z0-9])([A-Z0-9]{10})(?![A-Z0-9])", query, re.I)
+    if not match:
+        return True
+    asin = match.group(1).upper()
+    visible = f"{title or ''} {description or ''}"
+    return bool(re.search(rf"(?<![A-Z0-9]){re.escape(asin)}(?![A-Z0-9])", visible, re.I))
+
+def _parse_bing_html(html: str, count: int, source: str = "bing", query: str | None = None) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []
     for item in soup.select("li.b_algo"):
-        link = item.select_one("h2 a[href]") or item.select_one("a[href]")
+        link = item.select_one("h2 a[href]")
         if not link:
             continue
-        url = link.get("href", "")
+        raw_url = link.get("href", "")
+        url = _normalize_search_url(raw_url)
         if not url.startswith(("https://", "http://")):
             continue
         snippet = item.select_one(".b_caption p") or item.select_one("p")
-        results.append({
-            "title": link.get_text(" ", strip=True), "url": url,
-            "description": snippet.get_text(" ", strip=True) if snippet else "",
+        title = link.get_text(" ", strip=True)
+        description = snippet.get_text(" ", strip=True) if snippet else ""
+        if query and not _asin_result_is_relevant(title, description, query):
+            continue
+        result = {
+            "title": title, "url": url,
+            "description": description,
             "source": source,
-        })
+        }
+        if raw_url != url:
+            result["raw_url"] = raw_url
+        results.append(result)
         if len(results) >= min(max(count, 1), 20):
             break
     return results
@@ -229,7 +283,7 @@ def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
             return [], {"provider": "bing", "status": "blocked",
                         "http_status": response.status_code, "result_count": 0,
                         "error": "Search page presented a challenge or access-denied response"}
-        hits = _parse_bing_html(body, count)
+        hits = _parse_bing_html(body, count, query=query)
         if hits:
             status = "ok"
         elif "there are no results" in body.lower() or "no results found" in body.lower():
@@ -315,7 +369,7 @@ def _browser_search(query: str, count: int) -> tuple[list[dict], dict]:
                                     if len(found) >= count:
                                         break
                         else:
-                            found = _parse_bing_html(html, count, source=f"bing_{browser_name}")
+                            found = _parse_bing_html(html, count, source=f"bing_{browser_name}", query=query)
                         # Search pages sometimes repeat the same URL in sponsored and organic areas.
                         known = {x["url"] for x in hits}
                         found = [x for x in found if x["url"] not in known]
@@ -442,7 +496,7 @@ def summarize_search_diagnostics(diagnostics: list[dict]) -> str:
 
 def _fetch_static(url: str) -> dict:
     headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
-    current = url
+    current = _normalize_search_url(url)
     response = None
     for _ in range(6):
         _check_public(current)
