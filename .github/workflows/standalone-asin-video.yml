@@ -97,6 +97,7 @@ jobs:
           VOICE: ${{ inputs.voice }}
           MEDIA_RIGHTS_CONFIRMED: ${{ inputs.media_rights_confirmed }}
           BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
           python -m standalone_video run --asin "$ASIN" --style "$VIDEO_STYLE" --voice "$VOICE" --media-rights-confirmed "$MEDIA_RIGHTS_CONFIRMED"
