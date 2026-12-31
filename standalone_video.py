@@ -53,13 +53,32 @@ def research(asin: str, folder: Path) -> dict:
         f'"{asin}" product features',
     ]
     hits, seen = [], set()
+    search_diagnostics = []
     for query in queries:
-        for hit in web_search.search(query, 8):
-            url = clean(hit.get("url"))
-            if not url or url in seen or not source_allowed(url):
-                continue
-            seen.add(url)
-            hits.append({"query": query, **hit})
+        try:
+            search_result = web_search.search_detailed(query, 8, browser_fallback=True)
+            for diagnostic in search_result.get("diagnostics", []):
+                search_diagnostics.append({"query": query, **diagnostic})
+            for hit in search_result.get("results", []):
+                url = clean(hit.get("url"))
+                if not url or url in seen or not source_allowed(url):
+                    continue
+                seen.add(url)
+                hits.append({"query": query, **hit})
+        except Exception as exc:
+            search_diagnostics.append({
+                "query": query, "provider": "search_pipeline", "status": "error",
+                "result_count": 0, "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            })
+    diagnostics_text = " | ".join(
+        f"{item.get('query', '')}: {web_search.summarize_search_diagnostics([item])}"
+        for item in search_diagnostics
+    ) or "No provider diagnostics were returned."
+    if not hits:
+        raise RuntimeError(
+            f"No usable public search results for ASIN {asin}. "
+            f"Search-provider diagnostics: {diagnostics_text}"
+        )
     evidence, image_candidates = [], []
     for hit in hits[:18]:
         try:
@@ -110,7 +129,8 @@ def research(asin: str, folder: Path) -> dict:
         raise RuntimeError(
             f"Could not corroborate ASIN {asin}: checked {len(hits)} public search hits "
             f"and fetched {fetched} pages, but found no exact identifier match in relevant "
-            "result/page evidence. No product identity or video was fabricated."
+            "result/page evidence. No product identity or video was fabricated. "
+            f"Search-provider diagnostics: {diagnostics_text}"
         )
     # Product identity and claims must come from ASIN-matched sources, not unrelated search hits.
     named = [e for e in matching if e.get("title") and asin.lower() not in e["title"].lower()
@@ -129,6 +149,7 @@ def research(asin: str, folder: Path) -> dict:
         "asin": asin, "product_name": product_name,
         "product_url": f"https://www.amazon.com/dp/{asin}",
         "research_method": "public non-Amazon sources; Amazon product pages not fetched",
+        "search_diagnostics": search_diagnostics,
         "evidence": claims[:24], "sources": evidence,
         "media_candidates": image_candidates[:30],
         "media_rights_status": "unverified; requires user confirmation before use",
@@ -136,6 +157,7 @@ def research(asin: str, folder: Path) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "facts.yaml").write_text(yaml.safe_dump(facts, sort_keys=False, allow_unicode=True), encoding="utf-8")
     (folder / "research_sources.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+    (folder / "search_diagnostics.json").write_text(json.dumps(search_diagnostics, indent=2), encoding="utf-8")
     return facts
 
 
