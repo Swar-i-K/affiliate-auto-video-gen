@@ -72,32 +72,54 @@ def research(asin: str, folder: Path) -> dict:
         title = clean(product.get("product_name") or product.get("meta_title") or page.get("title") or hit.get("title"))
         description = clean(product.get("description") or product.get("meta_description") or hit.get("description"))
         text = clean(page.get("text", ""))
+        # Search snippets often omit identifiers that are present on the fetched product page.
+        # Accept exact ASIN evidence in result metadata, page metadata/URL, or page body when
+        # the page also exposes a structured product name. Avoid loose substring matches.
+        token = re.compile(rf"(?<![A-Z0-9]){re.escape(asin)}(?![A-Z0-9])", re.I)
+        hit_identity = bool(token.search(" ".join([
+            clean(hit.get("title")), clean(hit.get("description")), clean(hit.get("url"))
+        ])))
+        page_metadata = " ".join([
+            clean(page.get("url")), clean(page.get("title")),
+            clean(product.get("meta_title")), clean(product.get("meta_description")),
+            clean(product.get("sku")), clean(product.get("mpn")),
+            clean(product.get("gtin")), clean(product.get("gtin13")),
+        ])
+        page_identity = bool(token.search(page_metadata)) or bool(
+            token.search(text) and clean(product.get("product_name"))
+        )
+        identity_match = hit_identity or page_identity
         # Preserve short, source-backed excerpts only. No model-created specifications.
         sentences = re.split(r"(?<=[.!?])\s+", text)
         claims = [s[:420] for s in sentences if 35 <= len(s) <= 420][:8]
         evidence.append({
             "url": page.get("url", hit["url"]), "title": title,
             "description": description, "claims": claims,
+            "asin_match": identity_match,
             "source_type": "public_web_page", "retrieved": True,
         })
         for image in product.get("image_urls", []) or []:
             if isinstance(image, str) and image.startswith("https://"):
                 image_candidates.append({"url": image, "source_page": page.get("url", hit["url"]),
                                          "rights_status": "unverified"})
-    # ASIN identity must be corroborated by at least one result explicitly containing the ASIN.
-    matching = [h for h in hits if asin.lower() in (clean(h.get("title")) + " " + clean(h.get("description")) + " " + clean(h.get("url"))).lower()]
+    # Use only sources tied to this exact ASIN. Search metadata is not the only place
+    # an identifier can appear; fetched page metadata and structured product pages count too.
+    matching = [e for e in evidence if e.get("asin_match")]
     if not matching:
+        fetched = sum(1 for e in evidence if e.get("retrieved"))
         raise RuntimeError(
-            f"Could not corroborate ASIN {asin} from public search results. "
-            "No product identity or video was fabricated; retry when the product is indexed or provide an authorized source."
+            f"Could not corroborate ASIN {asin}: checked {len(hits)} public search hits "
+            f"and fetched {fetched} pages, but found no exact identifier match in relevant "
+            "result/page evidence. No product identity or video was fabricated."
         )
-    # Pick a descriptive title, avoiding an ASIN-only or retailer title.
-    named = [e for e in evidence if e.get("title") and asin.lower() not in e["title"].lower()
+    # Product identity and claims must come from ASIN-matched sources, not unrelated search hits.
+    named = [e for e in matching if e.get("title") and asin.lower() not in e["title"].lower()
              and len(e["title"]) > 8]
     if not named:
-        raise RuntimeError("ASIN was found, but no independent source supplied a usable product name.")
+        raise RuntimeError("ASIN was found, but no ASIN-matched independent source supplied a usable product name.")
     product_name = named[0]["title"][:180]
     claims = []
+    for row in matching:
     for row in evidence:
         for claim in row.get("claims", []):
             if len(claim) > 45 and claim.lower() not in {x["text"].lower() for x in claims}:
