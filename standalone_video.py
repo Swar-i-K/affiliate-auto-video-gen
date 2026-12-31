@@ -120,7 +120,6 @@ def research(asin: str, folder: Path) -> dict:
     product_name = named[0]["title"][:180]
     claims = []
     for row in matching:
-    for row in evidence:
         for claim in row.get("claims", []):
             if len(claim) > 45 and claim.lower() not in {x["text"].lower() for x in claims}:
                 claims.append({"text": claim, "source_url": row["url"], "source_title": row["title"]})
