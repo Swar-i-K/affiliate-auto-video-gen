@@ -56,7 +56,7 @@ def research(asin: str, folder: Path) -> dict:
     search_diagnostics = []
     for query in queries:
         try:
-            search_result = web_search.search_detailed(query, 8)
+            search_result = web_search.search_detailed(query, 8, browser_fallback=True)
             for diagnostic in search_result.get("diagnostics", []):
                 search_diagnostics.append({"query": query, **diagnostic})
             for hit in search_result.get("results", []):
