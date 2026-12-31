@@ -114,6 +114,48 @@ def _clean_text(soup: BeautifulSoup) -> str:
     return re.sub(r"\n{3,}", "\n\n", soup.get_text("\n", strip=True))[:30000]
 
 
+def _firecrawl_search(query: str, count: int) -> tuple[list[dict], dict]:
+    """Search via Firecrawl's API; keyless access is supported with bounded free limits."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json",
+               "User-Agent": USER_AGENT}
+    key = os.getenv("FIRECRAWL_API_KEY")
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        response = requests.post(
+            "https://api.firecrawl.dev/v2/search",
+            json={"query": query, "limit": min(max(count, 1), 20), "sources": ["web"]},
+            headers=headers, timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = (payload.get("data") or {}).get("web") or []
+        raw_count = len(rows)
+        hits = []
+        for item in rows:
+            url = item.get("url", "")
+            title = item.get("title", "")
+            description = item.get("description", "") or item.get("snippet", "")
+            if (url.startswith(("https://", "http://"))
+                    and _asin_result_is_relevant(title, description, query)):
+                hits.append({"title": title, "url": url, "description": description,
+                             "source": "firecrawl"})
+        if hits:
+            status, error = "ok", ""
+        elif raw_count:
+            status = "no_relevant_results"
+            error = "Firecrawl returned web results, but none contained the exact requested ASIN; results were safely rejected"
+        else:
+            status, error = "no_results", ""
+        return hits[:count], {"provider": "firecrawl", "status": status,
+                              "http_status": response.status_code,
+                              "raw_result_count": raw_count, "result_count": len(hits),
+                              **({"error": error} if error else {})}
+    except Exception as exc:
+        return [], {"provider": "firecrawl", "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
+
+
 def _brave_search(query: str, count: int) -> tuple[list[dict], dict]:
     key = os.getenv("BRAVE_SEARCH_API_KEY")
     if not key:
@@ -494,7 +536,9 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
     diagnostics: list[dict] = []
     provider_hits: list[tuple[str, list[dict]]] = []
 
-    attempts = []
+    # Firecrawl Search API supports keyless requests with bounded free limits;
+    # FIRECRAWL_API_KEY is optional and raises the available rate limits.
+    attempts = [_firecrawl_search]
     if os.getenv("BRAVE_SEARCH_API_KEY"):
         attempts.append(_brave_search)
     else:
