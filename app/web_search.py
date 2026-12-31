@@ -364,7 +364,9 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
             "provider": "brave", "status": "not_configured", "result_count": 0,
             "note": "Optional BRAVE_SEARCH_API_KEY is not configured",
         })
-    attempts.extend([_ddg_search, _bing_search])
+    attempts.append(_ddg_search)
+    if browser_fallback:
+        attempts.append(_bing_search)
     for provider_fn in attempts:
         hits, diagnostic = provider_fn(query.strip(), count)
         diagnostics.append(diagnostic)
