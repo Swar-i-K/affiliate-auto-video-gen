@@ -90,6 +90,33 @@ class WebSearchTests(unittest.TestCase):
         self.assertLessEqual(len(debug["visible_text_prefix"]), 900)
         self.assertLessEqual(len(debug["html_excerpt"]), 1200)
 
+    def test_duckduckgo_duck_image_challenge_is_classified_as_blocked(self):
+        self.assertTrue(web_search._is_challenge_page(
+            "Unfortunately, bots use DuckDuckGo too. Select all squares containing a duck."
+        ))
+
+    def test_bing_raw_result_count_distinguishes_irrelevant_asin_results(self):
+        html = """
+        <ol id="b_results">
+          <li class="b_algo"><h2><a href="https://example.com/unrelated">Unrelated result</a></h2></li>
+          <li class="b_algo"><h2><a href="https://example.com/another">Another unrelated result</a></h2></li>
+        </ol>
+        """
+        self.assertEqual(web_search._bing_organic_link_count(html), 2)
+        self.assertEqual(web_search._parse_bing_html(html, 10, query="B0GJS2MBLV product"), [])
+
+    @patch("app.web_search.requests.get")
+    def test_bing_reports_no_relevant_results_when_asin_filter_rejects_parsed_serp(self, get):
+        get.return_value = Mock(
+            status_code=200,
+            url="https://www.bing.com/search?q=B0GJS2MBLV",
+            text='<ol id="b_results"><li class="b_algo"><h2><a href="https://example.com/unrelated">Unrelated product</a></h2></li></ol>',
+        )
+        hits, diagnostic = web_search._bing_search("B0GJS2MBLV", 10)
+        self.assertEqual(hits, [])
+        self.assertEqual(diagnostic["status"], "no_relevant_results")
+        self.assertEqual(diagnostic["raw_organic_link_count"], 1)
+
     def test_challenge_detection_includes_security_checks(self):
         self.assertTrue(web_search._is_challenge_page("Security check: prove you are not a robot"))
 
