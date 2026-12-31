@@ -1,0 +1,87 @@
+name: Standalone ASIN-to-Video (Independent)
+on:
+  pull_request:
+    paths:
+      - "standalone_video.py"
+      - "test_standalone_video.py"
+      - ".github/workflows/standalone-asin-video.yml"
+  workflow_dispatch:
+    inputs:
+      asin:
+        description: New Amazon US ASIN (no existing project/facts/assets required)
+        required: true
+        type: string
+      video_style:
+        description: Video format
+        required: true
+        type: choice
+        options: [review, quick]
+        default: review
+      voice:
+        description: Edge TTS voice
+        required: true
+        type: choice
+        options: [en-US-GuyNeural, en-US-AriaNeural, en-US-ChristopherNeural, en-US-JennyNeural]
+        default: en-US-GuyNeural
+      media_rights_confirmed:
+        description: Confirm you have permission to use discovered manufacturer media (otherwise render original text-led visuals)
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: standalone-asin-video-${{ inputs.asin }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install independent engine dependencies
+        run: pip install -r requirements.txt
+      - name: Run independent engine regression tests
+        run: python -m unittest test_standalone_video -v
+      - name: Compile independent engine
+        run: python -m py_compile standalone_video.py
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install independent renderer dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install -r requirements.txt edge-tts
+      - name: Validate ASIN and build from zero
+        env:
+          ASIN: ${{ inputs.asin }}
+          VIDEO_STYLE: ${{ inputs.video_style }}
+          VOICE: ${{ inputs.voice }}
+          MEDIA_RIGHTS_CONFIRMED: ${{ inputs.media_rights_confirmed }}
+          BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          python -m standalone_video run --asin "$ASIN" --style "$VIDEO_STYLE" --voice "$VOICE" --media-rights-confirmed "$MEDIA_RIGHTS_CONFIRMED"
+      - name: Verify final MP4 and deliver project
+        run: |
+          python -m standalone_video verify --asin "${{ inputs.asin }}"
+          test -s "standalone_projects/${{ inputs.asin }}/out/final.mp4"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: standalone-${{ inputs.asin }}-${{ github.run_number }}
+          path: standalone_projects/${{ inputs.asin }}/
+          retention-days: 14
+          if-no-files-found: warn
