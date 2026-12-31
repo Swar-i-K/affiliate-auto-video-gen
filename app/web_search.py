@@ -348,8 +348,8 @@ def _browser_search(query: str, count: int) -> tuple[list[dict], dict]:
     }
 
 
-def search_detailed(query: str, count: int = 8) -> dict:
-    """Aggregate public search providers and return diagnostics rather than fake empty hits."""
+def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) -> dict:
+    """Aggregate public search providers; browser fallback is opt-in for standalone ASIN runs."""
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty")
     count = min(max(int(count), 1), 20)
@@ -393,7 +393,7 @@ def search_detailed(query: str, count: int = 8) -> dict:
     # Exact-ASIN queries always get a browser pass, even when static HTML returned links:
     # this helps recover when one SERP parser only captured low-value or redirected results.
     asin_query = bool(re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I))
-    if asin_query or len(merged) < count:
+    if browser_fallback and (asin_query or len(merged) < count):
         browser_hits, browser_diagnostic = _browser_search(query.strip(), count)
         diagnostics.append(browser_diagnostic)
         independent_browser_hits = []
