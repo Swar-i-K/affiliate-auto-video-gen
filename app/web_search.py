@@ -396,13 +396,19 @@ def search_detailed(query: str, count: int = 8) -> dict:
     if asin_query or len(merged) < count:
         browser_hits, browser_diagnostic = _browser_search(query.strip(), count)
         diagnostics.append(browser_diagnostic)
+        independent_browser_hits = []
         for hit in browser_hits:
             url = hit.get("url", "")
             if url.startswith(("https://", "http://")) and url not in seen:
                 seen.add(url)
-                merged.append(hit)
-            if len(merged) >= count:
-                break
+                independent_browser_hits.append(hit)
+        if asin_query and independent_browser_hits:
+            # Reserve up to two result slots for the browser pass so it is not
+            # silently discarded when the static providers already filled the limit.
+            reserve = min(2, len(independent_browser_hits), count)
+            merged = merged[:count - reserve] + independent_browser_hits[:reserve]
+        else:
+            merged.extend(independent_browser_hits[:max(0, count - len(merged))])
 
     return {"query": query, "results": merged[:count], "diagnostics": diagnostics}
 
