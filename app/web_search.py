@@ -264,7 +264,9 @@ def _browser_search(query: str, count: int) -> tuple[list[dict], dict]:
                 browser = p.chromium.launch(headless=True)
                 browser_name = "playwright_chromium"
             try:
-                page = browser.new_page(user_agent=USER_AGENT)
+                # Use the browser's own user agent. The crawler UA used for static fetches
+                # can cause SERPs to serve a bot/challenge page to an otherwise real browser.
+                page = browser.new_page()
                 page.set_default_navigation_timeout(35000)
                 page.set_default_timeout(10000)
 
@@ -357,6 +359,11 @@ def search_detailed(query: str, count: int = 8) -> dict:
     attempts = []
     if os.getenv("BRAVE_SEARCH_API_KEY"):
         attempts.append(_brave_search)
+    else:
+        diagnostics.append({
+            "provider": "brave", "status": "not_configured", "result_count": 0,
+            "note": "Optional BRAVE_SEARCH_API_KEY is not configured",
+        })
     attempts.extend([_ddg_search, _bing_search])
     for provider_fn in attempts:
         hits, diagnostic = provider_fn(query.strip(), count)
