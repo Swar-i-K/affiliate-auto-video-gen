@@ -125,7 +125,7 @@ class StandaloneVideoTests(unittest.TestCase):
                  "provider": "bing", "status": "no_results", "result_count": 0})), \
              patch("app.web_search._browser_search", return_value=(browser_hits, {
                  "provider": "browser_fallback", "status": "ok", "result_count": 2})):
-            result = web_search.search_detailed('"B0GJS2MBLV" product', 8)
+            result = web_search.search_detailed('"B0GJS2MBLV" product', 8, browser_fallback=True)
         self.assertEqual(len(result["results"]), 8)
         self.assertEqual(
             sum(1 for item in result["results"] if item["source"] == "google_chrome"),
