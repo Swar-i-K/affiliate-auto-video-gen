@@ -5,16 +5,17 @@ This is a separate workflow and code path: **Actions → Standalone ASIN-to-Vide
 ## Fresh-ASIN run
 
 Enter a new 10-character ASIN. The system creates `standalone_projects/<ASIN>/` from zero and automatically:
-1. Searches public non-Amazon sources for ASIN identity, manufacturer information and manuals.
-2. Extracts source-backed product statements and writes `facts.yaml` plus source records.
-3. Creates a narration script and scene plan.
-4. Discovers product image candidates from source-page metadata.
-5. Uses discovered product media only if you confirm you have permission; otherwise it renders original typographic product-review visuals, not fabricated product photos.
-6. Generates narration, renders an MP4 with FFmpeg, and verifies the output with ffprobe.
+1. Searches public non-Amazon sources for ASIN identity, manufacturer information and manuals using the optional Brave API, DuckDuckGo HTML, and Bing HTML.
+2. For exact-ASIN searches, also opens public Google/Bing results in a Playwright-controlled Chrome browser when available, falling back to Playwright Chromium. It aggregates independent results and records provider diagnostics instead of disguising parser failures as zero results.
+3. Extracts source-backed product statements and writes `facts.yaml` plus source records.
+4. Creates a narration script and scene plan.
+5. Discovers product image candidates from source-page metadata.
+6. Uses discovered product media only if you confirm you have permission; otherwise it renders original typographic product-review visuals, not fabricated product photos.
+7. Generates narration, renders an MP4 with FFmpeg, and verifies the output with ffprobe.
 
 ## Important source and CAPTCHA boundary
 
-This system **does not scrape Amazon product pages or bypass CAPTCHA**. A CAPTCHA solved in your own Amazon browser is not shared with a GitHub-hosted runner. The ASIN is used as a search key; facts are gathered from independent public sources. If public sources cannot corroborate the ASIN and product identity, or cannot provide at least three evidence-backed statements, the workflow fails clearly rather than inventing facts.
+This system **does not scrape Amazon product pages or bypass CAPTCHA**. A CAPTCHA solved in your own Amazon browser is not shared with a GitHub-hosted runner. The browser fallback is ordinary headless Chrome/Chromium navigation to public search pages; it does not use stealth plugins, solve challenges, log in, or evade access controls. The ASIN is used as a search key; facts are gathered from independent public sources. If public sources cannot corroborate the ASIN and product identity, or cannot provide at least three evidence-backed statements, the workflow fails clearly rather than inventing facts.
 
 The system can discover image URLs, but public visibility does not prove reuse rights. The workflow therefore asks you to confirm media rights before downloading and using them. If you leave that off, it still renders a complete MP4 using original text-led scenes. Do not confirm unless you have the necessary rights.
 
@@ -22,7 +23,8 @@ The system can discover image URLs, but public visibility does not prove reuse r
 
 `standalone_projects/<ASIN>/` contains:
 - `facts.yaml` — sourced claims and source links
-- `research_sources.json` — research results and extracted evidence
+- `research_sources.json` — fetched sources and extracted evidence
+- `search_diagnostics.json` — provider-by-provider search outcomes, including blocked pages and HTML parse failures
 - `script.md` / `script.json` — narration and scene plan
 - `media_manifest.json` — candidate/used media and rights status
 - `out/final.mp4` — finished video
