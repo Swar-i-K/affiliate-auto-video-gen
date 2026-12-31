@@ -17,6 +17,16 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(hits[0]["url"], "https://example.com/p")
         self.assertEqual(hits[0]["source"], "duckduckgo")
 
+    def test_firecrawl_is_not_used_for_broad_non_asin_queries(self):
+        with patch("app.web_search._firecrawl_search") as firecrawl, \
+             patch("app.web_search._ddg_search", return_value=([{
+                 "title": "Example product", "url": "https://example.com/p",
+                 "description": "Useful detail", "source": "duckduckgo",
+             }], {"provider": "duckduckgo", "status": "ok", "result_count": 1})):
+            result = web_search.search_detailed("example product")
+        firecrawl.assert_not_called()
+        self.assertEqual(result["results"][0]["source"], "duckduckgo")
+
     def test_bing_tracking_redirect_is_unwrapped(self):
         import base64
         from urllib.parse import urlencode
