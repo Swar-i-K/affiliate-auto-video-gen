@@ -17,6 +17,16 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(hits[0]["url"], "https://example.com/p")
         self.assertEqual(hits[0]["source"], "duckduckgo")
 
+    def test_firecrawl_is_not_used_for_broad_non_asin_queries(self):
+        with patch("app.web_search._firecrawl_search") as firecrawl, \
+             patch("app.web_search._ddg_search", return_value=([{
+                 "title": "Example product", "url": "https://example.com/p",
+                 "description": "Useful detail", "source": "duckduckgo",
+             }], {"provider": "duckduckgo", "status": "ok", "result_count": 1})):
+            result = web_search.search_detailed("example product")
+        firecrawl.assert_not_called()
+        self.assertEqual(result["results"][0]["source"], "duckduckgo")
+
     def test_bing_tracking_redirect_is_unwrapped(self):
         import base64
         from urllib.parse import urlencode
@@ -89,6 +99,66 @@ class WebSearchTests(unittest.TestCase):
         self.assertIn("bing_result", debug["selector_counts"])
         self.assertLessEqual(len(debug["visible_text_prefix"]), 900)
         self.assertLessEqual(len(debug["html_excerpt"]), 1200)
+
+    def test_duckduckgo_duck_image_challenge_is_classified_as_blocked(self):
+        self.assertTrue(web_search._is_challenge_page(
+            "Unfortunately, bots use DuckDuckGo too. Select all squares containing a duck."
+        ))
+
+    def test_bing_raw_result_count_distinguishes_irrelevant_asin_results(self):
+        html = """
+        <ol id="b_results">
+          <li class="b_algo"><h2><a href="https://example.com/unrelated">Unrelated result</a></h2></li>
+          <li class="b_algo"><h2><a href="https://example.com/another">Another unrelated result</a></h2></li>
+        </ol>
+        """
+        self.assertEqual(web_search._bing_organic_link_count(html), 2)
+        self.assertEqual(web_search._parse_bing_html(html, 10, query="B0GJS2MBLV product"), [])
+
+    @patch("app.web_search.requests.get")
+    def test_bing_reports_no_relevant_results_when_asin_filter_rejects_parsed_serp(self, get):
+        get.return_value = Mock(
+            status_code=200,
+            url="https://www.bing.com/search?q=B0GJS2MBLV",
+            text='<ol id="b_results"><li class="b_algo"><h2><a href="https://example.com/unrelated">Unrelated product</a></h2></li></ol>',
+        )
+        hits, diagnostic = web_search._bing_search("B0GJS2MBLV", 10)
+        self.assertEqual(hits, [])
+        self.assertEqual(diagnostic["status"], "no_relevant_results")
+        self.assertEqual(diagnostic["raw_organic_link_count"], 1)
+
+    @patch("app.web_search.requests.post")
+    def test_firecrawl_search_uses_keyless_api_and_filters_exact_asin(self, post):
+        post.return_value = Mock(
+            status_code=200,
+            json=lambda: {"success": True, "data": {"web": [
+                {"title": "Unrelated product page", "url": "https://example.com/unrelated",
+                 "description": "A different item"},
+                {"title": "B0GJS2MBLV Product Manual", "url": "https://maker.example/manual",
+                 "description": "Manual for ASIN B0GJS2MBLV"},
+            ]}},
+        )
+        with patch.dict("os.environ", {}, clear=True):
+            hits, diagnostic = web_search._firecrawl_search("B0GJS2MBLV product", 10)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["url"], "https://maker.example/manual")
+        self.assertEqual(hits[0]["source"], "firecrawl")
+        self.assertEqual(diagnostic["status"], "ok")
+        self.assertEqual(diagnostic["raw_result_count"], 2)
+        self.assertNotIn("Authorization", post.call_args.kwargs["headers"])
+
+    @patch("app.web_search.requests.post")
+    def test_firecrawl_reports_when_exact_asin_filter_rejects_every_result(self, post):
+        post.return_value = Mock(
+            status_code=200,
+            json=lambda: {"success": True, "data": {"web": [
+                {"title": "Unrelated page", "url": "https://example.com/a",
+                 "description": "No matching identifier"},
+            ]}},
+        )
+        hits, diagnostic = web_search._firecrawl_search("B0GJS2MBLV", 10)
+        self.assertEqual(hits, [])
+        self.assertEqual(diagnostic["status"], "no_relevant_results")
 
     def test_challenge_detection_includes_security_checks(self):
         self.assertTrue(web_search._is_challenge_page("Security check: prove you are not a robot"))

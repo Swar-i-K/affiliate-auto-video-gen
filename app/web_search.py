@@ -114,6 +114,48 @@ def _clean_text(soup: BeautifulSoup) -> str:
     return re.sub(r"\n{3,}", "\n\n", soup.get_text("\n", strip=True))[:30000]
 
 
+def _firecrawl_search(query: str, count: int) -> tuple[list[dict], dict]:
+    """Search via Firecrawl's API; keyless access is supported with bounded free limits."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json",
+               "User-Agent": USER_AGENT}
+    key = os.getenv("FIRECRAWL_API_KEY")
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        response = requests.post(
+            "https://api.firecrawl.dev/v2/search",
+            json={"query": query, "limit": min(max(count, 1), 20), "sources": ["web"]},
+            headers=headers, timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = (payload.get("data") or {}).get("web") or []
+        raw_count = len(rows)
+        hits = []
+        for item in rows:
+            url = item.get("url", "")
+            title = item.get("title", "")
+            description = item.get("description", "") or item.get("snippet", "")
+            if (url.startswith(("https://", "http://"))
+                    and _asin_result_is_relevant(title, description, query)):
+                hits.append({"title": title, "url": url, "description": description,
+                             "source": "firecrawl"})
+        if hits:
+            status, error = "ok", ""
+        elif raw_count:
+            status = "no_relevant_results"
+            error = "Firecrawl returned web results, but none contained the exact requested ASIN; results were safely rejected"
+        else:
+            status, error = "no_results", ""
+        return hits[:count], {"provider": "firecrawl", "status": status,
+                              "http_status": response.status_code,
+                              "raw_result_count": raw_count, "result_count": len(hits),
+                              **({"error": error} if error else {})}
+    except Exception as exc:
+        return [], {"provider": "firecrawl", "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
+
+
 def _brave_search(query: str, count: int) -> tuple[list[dict], dict]:
     key = os.getenv("BRAVE_SEARCH_API_KEY")
     if not key:
@@ -145,6 +187,8 @@ def _is_challenge_page(text: str) -> bool:
         "captcha", "unusual traffic", "automated requests", "verify you are human",
         "robot check", "access denied", "temporarily blocked", "consent.google.com",
         "security check", "too many requests", "anomaly detected", "prove you are not",
+        "unfortunately, bots use duckduckgo too", "select all squares containing a duck",
+        "select all images containing", "complete the following challenge",
     )
     return any(marker in low for marker in markers)
 
@@ -265,6 +309,13 @@ def _asin_result_is_relevant(title: str, description: str, query: str) -> bool:
     visible = f"{title or ''} {description or ''}"
     return bool(re.search(rf"(?<![A-Z0-9]){re.escape(asin)}(?![A-Z0-9])", visible, re.I))
 
+def _bing_organic_link_count(html: str) -> int:
+    """Count raw organic Bing result links before exact-ASIN relevance filtering."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    links = soup.select("li.b_algo h2 a[href], #b_results h2 a[href], main h2 a[href]")
+    return len(links)
+
+
 def _parse_bing_html(html: str, count: int, source: str = "bing", query: str | None = None) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []
@@ -342,18 +393,22 @@ def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
                         "http_status": response.status_code, "result_count": 0,
                         "debug": debug,
                         "error": "Search page presented a challenge or access-denied response"}
+        raw_link_count = _bing_organic_link_count(body)
         hits = _parse_bing_html(body, count, query=query)
         if hits:
-            status = "ok"
+            status, error = "ok", ""
+        elif raw_link_count and re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I):
+            status = "no_relevant_results"
+            error = "Bing organic results were parsed, but none contained the exact requested ASIN; results were safely rejected"
         elif "there are no results" in body.lower() or "no results found" in body.lower():
-            status = "no_results"
+            status, error = "no_results", ""
         else:
             status = "parse_error"
+            error = "HTML loaded but no recognized organic result links were parsed"
         return hits, {"provider": "bing", "status": status,
                       "http_status": response.status_code, "result_count": len(hits),
-                      **({"debug": debug,
-                          "error": "HTML loaded but no recognized organic result links were parsed"}
-                         if status == "parse_error" else {})}
+                      "raw_organic_link_count": raw_link_count,
+                      **({"debug": debug, "error": error} if error else {})}
     except Exception as exc:
         return [], {"provider": "bing", "status": "unavailable",
                     "error": f"{type(exc).__name__}: {str(exc)[:180]}", "result_count": 0}
@@ -429,17 +484,28 @@ def _browser_search(query: str, count: int) -> tuple[list[dict], dict]:
                                     if len(found) >= count:
                                         break
                         else:
+                            raw_link_count = _bing_organic_link_count(html)
                             found = _parse_bing_html(html, count, source=f"bing_{browser_name}", query=query)
                         # Search pages sometimes repeat the same URL in sponsored and organic areas.
                         known = {x["url"] for x in hits}
                         found = [x for x in found if x["url"] not in known]
                         hits.extend(found)
+                        if found:
+                            engine_status, engine_error = "ok", ""
+                        elif provider != "google" and raw_link_count and re.search(
+                            r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I
+                        ):
+                            engine_status = "no_relevant_results"
+                            engine_error = "Organic results were parsed, but none contained the exact requested ASIN; results were safely rejected"
+                        else:
+                            engine_status = "parse_error"
+                            engine_error = "Browser loaded a page but no organic result links were parsed"
                         diagnostics.append({
                             "provider": f"{provider}_{browser_name}",
-                            "status": "ok" if found else "parse_error",
+                            "status": engine_status,
                             "http_status": status_code, "result_count": len(found),
-                            **({"error": "Browser loaded a page but no organic result links were parsed"}
-                               if not found else {}),
+                            **({"raw_organic_link_count": raw_link_count} if provider != "google" else {}),
+                            **({"error": engine_error} if engine_error else {}),
                         })
                     except Exception as exc:
                         diagnostics.append({
@@ -470,7 +536,11 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
     diagnostics: list[dict] = []
     provider_hits: list[tuple[str, list[dict]]] = []
 
-    attempts = []
+    # Firecrawl is used only for exact-ASIN research. Its general web-search
+    # results are not sufficiently constrained for broad queries and can swamp
+    # ordinary searches with unrelated pages.
+    asin_query = bool(re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I))
+    attempts = [_firecrawl_search] if asin_query else []
     if os.getenv("BRAVE_SEARCH_API_KEY"):
         attempts.append(_brave_search)
     else:
@@ -506,9 +576,9 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
         if len(merged) >= count:
             break
 
-    # Exact-ASIN queries always get a browser pass, even when static HTML returned links:
-    # this helps recover when one SERP parser only captured low-value or redirected results.
-    asin_query = bool(re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I))
+    # Exact-ASIN queries always get a browser pass, even when static HTML returned links.
+    # Put browser discoveries first so an independent live SERP is not crowded out
+    # by a provider's cached or weakly ranked matches.
     if browser_fallback and (asin_query or len(merged) < count):
         browser_hits, browser_diagnostic = _browser_search(query.strip(), count)
         diagnostics.append(browser_diagnostic)
@@ -519,10 +589,9 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
                 seen.add(url)
                 independent_browser_hits.append(hit)
         if asin_query and independent_browser_hits:
-            # Reserve up to two result slots for the browser pass so it is not
-            # silently discarded when the static providers already filled the limit.
+            # Reserve up to two leading result slots for the independent browser pass.
             reserve = min(2, len(independent_browser_hits), count)
-            merged = merged[:count - reserve] + independent_browser_hits[:reserve]
+            merged = independent_browser_hits[:reserve] + merged[:count - reserve]
         else:
             merged.extend(independent_browser_hits[:max(0, count - len(merged))])
 
