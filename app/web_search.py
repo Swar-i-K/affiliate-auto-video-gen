@@ -191,8 +191,14 @@ def _normalize_search_url(url: str) -> str:
         destination_host = (destination.hostname or "").lower()
         if (destination.scheme not in ("http", "https") or not destination_host
                 or destination.username or destination.password
-                or destination_host == "bing.com" or destination_host.endswith(".bing.com")):
+                or destination_host == "bing.com" or destination_host.endswith(".bing.com")
+                or destination_host.endswith(".localhost") or destination_host.endswith(".local")):
             return url
+        try:
+            if not ipaddress.ip_address(destination_host).is_global:
+                return url
+        except ValueError:
+            pass
         return decoded
     except (ValueError, UnicodeError, binascii.Error):
         return url
