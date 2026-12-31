@@ -536,9 +536,11 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
     diagnostics: list[dict] = []
     provider_hits: list[tuple[str, list[dict]]] = []
 
-    # Firecrawl Search API supports keyless requests with bounded free limits;
-    # FIRECRAWL_API_KEY is optional and raises the available rate limits.
-    attempts = [_firecrawl_search]
+    # Firecrawl is used only for exact-ASIN research. Its general web-search
+    # results are not sufficiently constrained for broad queries and can swamp
+    # ordinary searches with unrelated pages.
+    asin_query = bool(re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I))
+    attempts = [_firecrawl_search] if asin_query else []
     if os.getenv("BRAVE_SEARCH_API_KEY"):
         attempts.append(_brave_search)
     else:
@@ -574,9 +576,9 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
         if len(merged) >= count:
             break
 
-    # Exact-ASIN queries always get a browser pass, even when static HTML returned links:
-    # this helps recover when one SERP parser only captured low-value or redirected results.
-    asin_query = bool(re.search(r"(?<![A-Z0-9])[A-Z0-9]{10}(?![A-Z0-9])", query, re.I))
+    # Exact-ASIN queries always get a browser pass, even when static HTML returned links.
+    # Put browser discoveries first so an independent live SERP is not crowded out
+    # by a provider's cached or weakly ranked matches.
     if browser_fallback and (asin_query or len(merged) < count):
         browser_hits, browser_diagnostic = _browser_search(query.strip(), count)
         diagnostics.append(browser_diagnostic)
@@ -587,10 +589,9 @@ def search_detailed(query: str, count: int = 8, browser_fallback: bool = False) 
                 seen.add(url)
                 independent_browser_hits.append(hit)
         if asin_query and independent_browser_hits:
-            # Reserve up to two result slots for the browser pass so it is not
-            # silently discarded when the static providers already filled the limit.
+            # Reserve up to two leading result slots for the independent browser pass.
             reserve = min(2, len(independent_browser_hits), count)
-            merged = merged[:count - reserve] + independent_browser_hits[:reserve]
+            merged = independent_browser_hits[:reserve] + merged[:count - reserve]
         else:
             merged.extend(independent_browser_hits[:max(0, count - len(merged))])
 
