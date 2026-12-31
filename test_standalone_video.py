@@ -102,7 +102,35 @@ class StandaloneVideoTests(unittest.TestCase):
             result = web_search.search_detailed('"B0GJS2MBLV" product', 8)
         browser.assert_called_once()
         self.assertEqual(result["results"][0]["source"], "google_chrome")
-        self.assertEqual(result["diagnostics"][0]["status"], "blocked")
+        self.assertTrue(any(
+            item.get("provider") == "duckduckgo" and item.get("status") == "blocked"
+            for item in result["diagnostics"]
+        ))
+
+    def test_exact_asin_search_keeps_browser_results_when_static_limit_is_full(self):
+        static_hits = [
+            {"title": f"Static result {i}", "url": f"https://static.example/{i}",
+             "description": "", "source": "duckduckgo"}
+            for i in range(8)
+        ]
+        browser_hits = [
+            {"title": f"Browser result {i}", "url": f"https://browser.example/{i}",
+             "description": "", "source": "google_chrome"}
+            for i in range(2)
+        ]
+        with patch.dict("os.environ", {}, clear=True), \
+             patch("app.web_search._ddg_search", return_value=(static_hits, {
+                 "provider": "duckduckgo", "status": "ok", "result_count": 8})), \
+             patch("app.web_search._bing_search", return_value=([], {
+                 "provider": "bing", "status": "no_results", "result_count": 0})), \
+             patch("app.web_search._browser_search", return_value=(browser_hits, {
+                 "provider": "browser_fallback", "status": "ok", "result_count": 2})):
+            result = web_search.search_detailed('"B0GJS2MBLV" product', 8)
+        self.assertEqual(len(result["results"]), 8)
+        self.assertEqual(
+            sum(1 for item in result["results"] if item["source"] == "google_chrome"),
+            2,
+        )
 
     def test_search_returns_no_fake_placeholder_for_empty_results(self):
         with patch.dict("os.environ", {}, clear=True), \
