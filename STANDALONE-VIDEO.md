@@ -5,8 +5,8 @@ This is a separate workflow and code path: **Actions → Standalone ASIN-to-Vide
 ## Fresh-ASIN run
 
 Enter a new 10-character ASIN. The system creates `standalone_projects/<ASIN>/` from zero and automatically:
-1. Searches public non-Amazon sources for ASIN identity, manufacturer information and manuals using the optional Brave API, DuckDuckGo HTML, and Bing HTML.
-2. For exact-ASIN searches, also opens public Google/Bing results in Playwright-controlled Google Chrome Stable. The workflow installs Chrome if the runner does not already have it; Playwright Chromium remains the browser fallback. It aggregates independent results and records provider diagnostics instead of disguising parser failures as zero results.
+1. Searches public non-Amazon sources using six query variants for the ASIN, product identity, brand/manufacturer, model/specifications and product features. It uses the optional Brave API, DuckDuckGo HTML, Bing HTML and a Playwright browser pass.
+2. For exact-ASIN searches, opens public Google/Bing results in Playwright-controlled Google Chrome Stable. The workflow installs Chrome if the runner does not already have it; Playwright Chromium remains the browser fallback. It requests up to 12 results per query and inspects up to 30 candidate pages, while retaining strict exact-ASIN verification.
 3. Extracts source-backed product statements and writes `facts.yaml` plus source records.
 4. Creates a narration script and scene plan.
 5. Discovers product image candidates from source-page metadata.
@@ -25,6 +25,8 @@ The system can discover image URLs, but public visibility does not prove reuse r
 - `facts.yaml` — sourced claims and source links
 - `research_sources.json` — fetched sources and extracted evidence
 - `search_diagnostics.json` — provider-by-provider search outcomes, including blocked pages and HTML parse failures
+- `search_candidates.json` — candidate titles, URLs, queries and search providers
+- `research_debug.json` — pages inspected, pages fetched, exact-ASIN matches and research status. These diagnostic files are also saved and uploaded when identity verification fails, so failed runs can be investigated and safely retried.
 - `script.md` / `script.json` — narration and scene plan
 - `media_manifest.json` — candidate/used media and rights status
 - `out/final.mp4` — finished video

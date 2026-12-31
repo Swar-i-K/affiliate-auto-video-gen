@@ -45,18 +45,58 @@ def source_allowed(url: str) -> bool:
     return (p.scheme == "https" and host not in BLOCKED and not host.endswith(".amazon.com") and not re.match(r"^(?:www\.)?amazon\.[a-z.]+$", host) and not host.endswith((".amzn.to", ".a.co")))
 
 
+RESEARCH_ONLY_FILES = {
+    "search_diagnostics.json", "search_candidates.json",
+    "research_sources.json", "research_debug.json",
+}
+
+
+def is_retryable_research_folder(folder: Path) -> bool:
+    """Allow retry only when a previous run left research diagnostics and no project output."""
+    if not folder.is_dir():
+        return False
+    entries = list(folder.iterdir())
+    return bool(entries) and all(
+        entry.is_file() and entry.name in RESEARCH_ONLY_FILES for entry in entries
+    )
+
+
+def _descriptive_page_title(value: str) -> bool:
+    """Reject generic titles before using page-body ASIN mentions as identity evidence."""
+    title = clean(value)
+    low = title.lower()
+    if len(title) < 12:
+        return False
+    generic = (
+        "search results", "search page", "404", "not found", "access denied",
+        "verify you are human", "captcha", "sign in", "log in", "welcome",
+        "page unavailable", "just a moment", "home page",
+    )
+    return not any(term in low for term in generic)
+
+
+def _write_json(folder: Path, name: str, value) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def research(asin: str, folder: Path) -> dict:
+    # More query diversity and a larger candidate set reduce the chance that one
+    # search engine's first page hides the exact product listing.
     queries = [
+        f'"{asin}"',
         f'"{asin}" product',
-        f'"{asin}" manufacturer',
-        f'"{asin}" manual specifications',
-        f'"{asin}" product features',
+        f'"{asin}" manufacturer OR brand',
+        f'{asin} model number specifications',
+        f'{asin} product listing',
+        f'"{asin}" manual features',
     ]
+    folder.mkdir(parents=True, exist_ok=True)
     hits, seen = [], set()
     search_diagnostics = []
     for query in queries:
         try:
-            search_result = web_search.search_detailed(query, 8, browser_fallback=True)
+            search_result = web_search.search_detailed(query, 12, browser_fallback=True)
             for diagnostic in search_result.get("diagnostics", []):
                 search_diagnostics.append({"query": query, **diagnostic})
             for hit in search_result.get("results", []):
@@ -70,31 +110,62 @@ def research(asin: str, folder: Path) -> dict:
                 "query": query, "provider": "search_pipeline", "status": "error",
                 "result_count": 0, "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             })
+
+    candidate_report = [
+        {
+            "query": hit.get("query", ""),
+            "source": hit.get("source", ""),
+            "title": clean(hit.get("title")),
+            "url": hit.get("url", ""),
+            "description": clean(hit.get("description"))[:700],
+        }
+        for hit in hits
+    ]
+    _write_json(folder, "search_diagnostics.json", search_diagnostics)
+    _write_json(folder, "search_candidates.json", candidate_report)
+
     diagnostics_text = " | ".join(
         f"{item.get('query', '')}: {web_search.summarize_search_diagnostics([item])}"
         for item in search_diagnostics
     ) or "No provider diagnostics were returned."
     if not hits:
+        _write_json(folder, "research_sources.json", [])
+        _write_json(folder, "research_debug.json", {
+            "asin": asin, "status": "no_search_results",
+            "queries": queries, "search_candidates": 0,
+            "pages_inspected": 0, "asin_matches": 0,
+        })
         raise RuntimeError(
             f"No usable public search results for ASIN {asin}. "
             f"Search-provider diagnostics: {diagnostics_text}"
         )
+
     evidence, image_candidates = [], []
-    for hit in hits[:18]:
+    page_limit = min(len(hits), 30)
+    token = re.compile(rf"(?<![A-Z0-9]){re.escape(asin)}(?![A-Z0-9])", re.I)
+    for hit in hits[:page_limit]:
         try:
             page = web_search.fetch(hit["url"], render_js=False)
         except Exception as exc:
-            evidence.append({"url": hit["url"], "title": hit.get("title", ""),
-                             "error": str(exc)[:240], "claims": []})
+            evidence.append({
+                "url": hit["url"], "title": hit.get("title", ""),
+                "query": hit.get("query", ""), "search_source": hit.get("source", ""),
+                "error": str(exc)[:240], "claims": [], "retrieved": False,
+            })
             continue
         product = page.get("product") or {}
-        title = clean(product.get("product_name") or product.get("meta_title") or page.get("title") or hit.get("title"))
-        description = clean(product.get("description") or product.get("meta_description") or hit.get("description"))
+        page_product_title = clean(
+            product.get("product_name") or product.get("meta_title") or page.get("title")
+        )
+        title = page_product_title or clean(hit.get("title"))
+        description = clean(
+            product.get("description") or product.get("meta_description") or hit.get("description")
+        )
         text = clean(page.get("text", ""))
-        # Search snippets often omit identifiers that are present on the fetched product page.
-        # Accept exact ASIN evidence in result metadata, page metadata/URL, or page body when
-        # the page also exposes a structured product name. Avoid loose substring matches.
-        token = re.compile(rf"(?<![A-Z0-9]){re.escape(asin)}(?![A-Z0-9])", re.I)
+
+        # Search snippets often omit identifiers that are present on the fetched
+        # product page. Accept exact ASIN evidence in search metadata, page metadata,
+        # the page URL, or body text paired with a descriptive title from that page.
         hit_identity = bool(token.search(" ".join([
             clean(hit.get("title")), clean(hit.get("description")), clean(hit.get("url"))
         ])))
@@ -105,46 +176,87 @@ def research(asin: str, folder: Path) -> dict:
             clean(product.get("gtin")), clean(product.get("gtin13")),
         ])
         page_identity = bool(token.search(page_metadata)) or bool(
-            token.search(text) and clean(product.get("product_name"))
+            token.search(text) and _descriptive_page_title(page_product_title)
         )
         identity_match = hit_identity or page_identity
-        # Preserve short, source-backed excerpts only. No model-created specifications.
+
         sentences = re.split(r"(?<=[.!?])\s+", text)
-        claims = [s[:420] for s in sentences if 35 <= len(s) <= 420][:8]
+        claims = [sentence[:420] for sentence in sentences if 35 <= len(sentence) <= 420][:8]
         evidence.append({
             "url": page.get("url", hit["url"]), "title": title,
             "description": description, "claims": claims,
             "asin_match": identity_match,
+            "query": hit.get("query", ""), "search_source": hit.get("source", ""),
             "source_type": "public_web_page", "retrieved": True,
+            "page_title": page_product_title,
         })
         for image in product.get("image_urls", []) or []:
             if isinstance(image, str) and image.startswith("https://"):
-                image_candidates.append({"url": image, "source_page": page.get("url", hit["url"]),
-                                         "rights_status": "unverified"})
-    # Use only sources tied to this exact ASIN. Search metadata is not the only place
-    # an identifier can appear; fetched page metadata and structured product pages count too.
-    matching = [e for e in evidence if e.get("asin_match")]
+                image_candidates.append({
+                    "url": image, "source_page": page.get("url", hit["url"]),
+                    "rights_status": "unverified",
+                })
+
+    matching = [row for row in evidence if row.get("asin_match")]
+    _write_json(folder, "research_sources.json", evidence)
+    _write_json(folder, "research_debug.json", {
+        "asin": asin,
+        "status": "identity_matched" if matching else "identity_not_confirmed",
+        "queries": queries,
+        "search_candidates": len(hits),
+        "pages_inspected": page_limit,
+        "pages_retrieved": sum(1 for row in evidence if row.get("retrieved")),
+        "asin_matches": len(matching),
+        "matched_sources": [
+            {"title": row.get("title", ""), "url": row.get("url", "")}
+            for row in matching
+        ],
+        "candidate_urls": [row["url"] for row in candidate_report],
+    })
+
     if not matching:
-        fetched = sum(1 for e in evidence if e.get("retrieved"))
+        fetched = sum(1 for row in evidence if row.get("retrieved"))
         raise RuntimeError(
             f"Could not corroborate ASIN {asin}: checked {len(hits)} public search hits "
-            f"and fetched {fetched} pages, but found no exact identifier match in relevant "
-            "result/page evidence. No product identity or video was fabricated. "
-            f"Search-provider diagnostics: {diagnostics_text}"
+            f"and inspected {page_limit} candidates ({fetched} pages fetched), but found "
+            "no exact identifier match in relevant result/page evidence. "
+            "No product identity or video was fabricated. "
+            f"Search-provider diagnostics: {diagnostics_text}. "
+            f"Candidate and page details were saved to {folder} "
+            "(research_debug.json, search_candidates.json, research_sources.json)."
         )
-    # Product identity and claims must come from ASIN-matched sources, not unrelated search hits.
-    named = [e for e in matching if e.get("title") and asin.lower() not in e["title"].lower()
-             and len(e["title"]) > 8]
+
+    # Product identity and claims must come from ASIN-matched sources, not unrelated hits.
+    named = [
+        row for row in matching
+        if row.get("title") and asin.lower() not in row["title"].lower()
+        and len(row["title"]) > 8
+    ]
     if not named:
-        raise RuntimeError("ASIN was found, but no ASIN-matched independent source supplied a usable product name.")
+        raise RuntimeError(
+            f"ASIN {asin} was matched, but no matching source supplied a usable product name. "
+            f"Inspect {folder}/research_debug.json and research_sources.json."
+        )
     product_name = named[0]["title"][:180]
     claims = []
     for row in matching:
         for claim in row.get("claims", []):
-            if len(claim) > 45 and claim.lower() not in {x["text"].lower() for x in claims}:
-                claims.append({"text": claim, "source_url": row["url"], "source_title": row["title"]})
+            if len(claim) > 45 and claim.lower() not in {item["text"].lower() for item in claims}:
+                claims.append({
+                    "text": claim, "source_url": row["url"], "source_title": row["title"]
+                })
     if len(claims) < 3:
-        raise RuntimeError("Insufficient independent product evidence (need at least 3 source-backed statements).")
+        _write_json(folder, "research_debug.json", {
+            "asin": asin, "status": "insufficient_evidence",
+            "queries": queries, "search_candidates": len(hits),
+            "pages_inspected": page_limit, "asin_matches": len(matching),
+            "usable_claims": len(claims),
+        })
+        raise RuntimeError(
+            f"ASIN {asin} was identified, but only {len(claims)} usable source-backed "
+            f"statements were extracted; at least 3 are required. Details: {folder}."
+        )
+
     facts = {
         "asin": asin, "product_name": product_name,
         "product_url": f"https://www.amazon.com/dp/{asin}",
@@ -154,12 +266,18 @@ def research(asin: str, folder: Path) -> dict:
         "media_candidates": image_candidates[:30],
         "media_rights_status": "unverified; requires user confirmation before use",
     }
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "facts.yaml").write_text(yaml.safe_dump(facts, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    (folder / "research_sources.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-    (folder / "search_diagnostics.json").write_text(json.dumps(search_diagnostics, indent=2), encoding="utf-8")
+    (folder / "facts.yaml").write_text(
+        yaml.safe_dump(facts, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    _write_json(folder, "research_sources.json", evidence)
+    _write_json(folder, "search_diagnostics.json", search_diagnostics)
+    _write_json(folder, "research_debug.json", {
+        "asin": asin, "status": "research_complete",
+        "queries": queries, "search_candidates": len(hits),
+        "pages_inspected": page_limit, "asin_matches": len(matching),
+        "usable_claims": len(claims), "product_name": product_name,
+    })
     return facts
-
 
 def make_script(facts: dict, style: str) -> list[dict]:
     claims = facts["evidence"]
@@ -317,8 +435,8 @@ def main():
         return
     asin = safe_asin(args.asin)
     folder = PROJECTS / asin
-    if folder.exists():
-        raise SystemExit(f"Refusing to overwrite standalone_projects/{asin}; use a fresh ASIN or archive the old run.")
+    if folder.exists() and not is_retryable_research_folder(folder):
+        raise SystemExit(f"Refusing to overwrite standalone_projects/{asin}; use a fresh ASIN or archive the old run. Research-only diagnostic folders may be retried safely.")
     facts = research(asin, folder)
     scenes = make_script(facts, args.style)
     media_ok = str(args.media_rights_confirmed).lower() == "true"

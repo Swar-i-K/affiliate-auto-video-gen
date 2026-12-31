@@ -2,7 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from standalone_video import safe_asin, source_allowed, make_script, research
+from standalone_video import (
+    safe_asin, source_allowed, make_script, research, is_retryable_research_folder
+)
 from app import web_search
 from unittest.mock import patch
 
@@ -37,6 +39,87 @@ class StandaloneVideoTests(unittest.TestCase):
                 facts = research(asin, Path(tmp))
         self.assertEqual(facts["product_name"], "Example Widget")
         self.assertEqual(len(facts["evidence"]), 3)
+
+    def test_research_accepts_exact_asin_in_body_with_descriptive_page_title(self):
+        asin = "B0GJS2MBLV"
+        hits = [{"title": "Search result", "url": "https://brand.example/lisunar-warmer",
+                 "description": "Brand product listing", "source": "bing"}]
+        page = {
+            "url": "https://brand.example/lisunar-warmer",
+            "title": "LISUNAR Candle Warmer Lamp with Timer | Brand",
+            "text": f"Product identifier: {asin}. This candle warmer includes an adjustable lamp head. "
+                    "The manufacturer lists three brightness settings for the lamp. "
+                    "The product package includes two replacement bulbs.",
+            "product": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("standalone_video.web_search.search_detailed", return_value={"results": hits, "diagnostics": []}) as search, \
+             patch("standalone_video.web_search.fetch", return_value=page):
+            facts = research(asin, Path(tmp))
+        search.assert_any_call(f'"{asin}"', 12, browser_fallback=True)
+        self.assertEqual(facts["product_name"], "LISUNAR Candle Warmer Lamp with Timer | Brand")
+        self.assertEqual(len(facts["evidence"]), 3)
+
+    def test_research_inspects_candidates_beyond_the_old_18_page_limit(self):
+        asin = "B0GJS2MBLV"
+        hits = [
+            {"title": f"Directory listing {i}", "url": f"https://catalog.example/item-{i}",
+             "description": "Generic category page", "source": "bing"}
+            for i in range(20)
+        ]
+
+        def page_for_url(url, render_js=False):
+            if url.endswith("item-19"):
+                return {
+                    "url": url,
+                    "title": "LISUNAR Candle Warmer Lamp with Timer | Product details",
+                    "text": f"ASIN: {asin}. It has an adjustable lamp height for jar candles. "
+                            "The lamp offers three brightness levels for fragrance release. "
+                            "Two bulbs are included in the product package.",
+                    "product": {},
+                }
+            return {
+                "url": url, "title": "Catalog category listing",
+                "text": "General home decor category without an ASIN or product details.",
+                "product": {},
+            }
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("standalone_video.web_search.search_detailed", return_value={"results": hits, "diagnostics": []}), \
+             patch("standalone_video.web_search.fetch", side_effect=page_for_url) as fetch:
+            facts = research(asin, Path(tmp))
+        self.assertEqual(fetch.call_count, 20)
+        self.assertIn("LISUNAR", facts["product_name"])
+
+    def test_failed_identity_research_saves_debug_artifacts(self):
+        asin = "B0GJS2MBLV"
+        hits = [{"title": "Unrelated category page", "url": "https://catalog.example/category",
+                 "description": "Generic listing", "source": "bing"}]
+        page = {
+            "url": "https://catalog.example/category", "title": "Home decor category",
+            "text": "This page does not identify the requested product.",
+            "product": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with patch("standalone_video.web_search.search_detailed", return_value={"results": hits, "diagnostics": []}), \
+                 patch("standalone_video.web_search.fetch", return_value=page):
+                with self.assertRaisesRegex(RuntimeError, "research_debug.json"):
+                    research(asin, folder)
+            self.assertTrue((folder / "search_diagnostics.json").is_file())
+            self.assertTrue((folder / "search_candidates.json").is_file())
+            self.assertTrue((folder / "research_sources.json").is_file())
+            self.assertTrue((folder / "research_debug.json").is_file())
+
+    def test_only_research_diagnostic_folder_is_safe_to_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "B0GJS2MBLV"
+            folder.mkdir()
+            (folder / "search_diagnostics.json").write_text("[]", encoding="utf-8")
+            (folder / "research_debug.json").write_text("{}", encoding="utf-8")
+            self.assertTrue(is_retryable_research_folder(folder))
+            (folder / "facts.yaml").write_text("asin: B0GJS2MBLV", encoding="utf-8")
+            self.assertFalse(is_retryable_research_folder(folder))
 
     def test_research_rejects_asin_only_substring_match(self):
         asin = "B0GJS2MBLV"
