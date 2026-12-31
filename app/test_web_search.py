@@ -117,6 +117,39 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(diagnostic["status"], "no_relevant_results")
         self.assertEqual(diagnostic["raw_organic_link_count"], 1)
 
+    @patch("app.web_search.requests.post")
+    def test_firecrawl_search_uses_keyless_api_and_filters_exact_asin(self, post):
+        post.return_value = Mock(
+            status_code=200,
+            json=lambda: {"success": True, "data": {"web": [
+                {"title": "Unrelated product page", "url": "https://example.com/unrelated",
+                 "description": "A different item"},
+                {"title": "B0GJS2MBLV Product Manual", "url": "https://maker.example/manual",
+                 "description": "Manual for ASIN B0GJS2MBLV"},
+            ]}},
+        )
+        with patch.dict("os.environ", {}, clear=True):
+            hits, diagnostic = web_search._firecrawl_search("B0GJS2MBLV product", 10)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["url"], "https://maker.example/manual")
+        self.assertEqual(hits[0]["source"], "firecrawl")
+        self.assertEqual(diagnostic["status"], "ok")
+        self.assertEqual(diagnostic["raw_result_count"], 2)
+        self.assertNotIn("Authorization", post.call_args.kwargs["headers"])
+
+    @patch("app.web_search.requests.post")
+    def test_firecrawl_reports_when_exact_asin_filter_rejects_every_result(self, post):
+        post.return_value = Mock(
+            status_code=200,
+            json=lambda: {"success": True, "data": {"web": [
+                {"title": "Unrelated page", "url": "https://example.com/a",
+                 "description": "No matching identifier"},
+            ]}},
+        )
+        hits, diagnostic = web_search._firecrawl_search("B0GJS2MBLV", 10)
+        self.assertEqual(hits, [])
+        self.assertEqual(diagnostic["status"], "no_relevant_results")
+
     def test_challenge_detection_includes_security_checks(self):
         self.assertTrue(web_search._is_challenge_page("Security check: prove you are not a robot"))
 
