@@ -34,7 +34,8 @@ The workflow uploads this folder as a GitHub Actions artifact. It does not commi
 
 ## Required secrets
 
-- `BRAVE_SEARCH_API_KEY` is optional; DuckDuckGo HTML search is the fallback.
+- `BRAVE_SEARCH_API_KEY` is optional; when configured, Brave results are combined with DuckDuckGo and Bing.
+- No Google/Chrome API key is required. The workflow installs Playwright Chromium; the code tries an installed Google Chrome channel first and falls back to Playwright Chromium for browser-based Google/Bing results pages.
 - `GROQ_API_KEY` is currently reserved for later script-quality enrichment; this first independent version uses deterministic evidence-only narration and does not require it.
 
 ## Honest limitation
