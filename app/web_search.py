@@ -144,21 +144,71 @@ def _is_challenge_page(text: str) -> bool:
     markers = (
         "captcha", "unusual traffic", "automated requests", "verify you are human",
         "robot check", "access denied", "temporarily blocked", "consent.google.com",
+        "security check", "too many requests", "anomaly detected", "prove you are not",
     )
     return any(marker in low for marker in markers)
+
+
+def _search_page_debug(html: str, final_url: str, status_code: int, provider: str) -> dict:
+    """Bounded, secret-free evidence for diagnosing SERP markup drift or blocking."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    visible = BeautifulSoup(html or "", "html.parser")
+    for node in visible(["script", "style", "noscript", "svg"]):
+        node.decompose()
+    text = re.sub(r"\\s+", " ", visible.get_text(" ", strip=True))[:900]
+    selectors = {
+        "ddg_result": ".result", "ddg_result_link": "a.result__a",
+        "ddg_testid": "[data-testid='result-title-a']",
+        "bing_result": "li.b_algo", "bing_result_heading": "li.b_algo h2 a",
+        "bing_results_container": "#b_results",
+        "generic_heading_link": "h2 a[href]",
+    }
+    counts = {}
+    for name, selector in selectors.items():
+        try:
+            counts[name] = len(soup.select(selector))
+        except Exception:
+            counts[name] = -1
+    # Do not retain scripts, form fields, cookies, or the full provider response.
+    excerpt = str(soup)[:1200]
+    excerpt = re.sub(r"(?is)<(script|style|noscript).*?</\\1>", "", excerpt)
+    excerpt = re.sub(r"(?i)(value|token|nonce|csrf)=['\"][^'\"]*['\"]", r"\\1=[redacted]", excerpt)
+    return {
+        "provider": provider, "http_status": status_code, "final_url": final_url[:500],
+        "content_length": len(html or ""), "page_title": title[:180],
+        "selector_counts": counts, "visible_text_prefix": text,
+        "html_excerpt": excerpt[:1200],
+    }
 
 
 def _parse_ddg_html(html: str, count: int) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []
-    for item in soup.select(".result"):
-        link = item.select_one("a.result__a")
+    containers = soup.select(".result, .web-result, article[data-testid='result'], li[data-testid='result']")
+    if not containers:
+        # Current and legacy DDG layouts expose result-title links differently.
+        containers = []
+        for link in soup.select("a.result__a[href], a[data-testid='result-title-a'][href]"):
+            parent = link.find_parent(["article", "li", "div"])
+            if parent:
+                containers.append(parent)
+            else:
+                containers.append(link)
+    seen = set()
+    for item in containers:
+        link = item.select_one("a.result__a[href], a[data-testid='result-title-a'][href], h2 a[href]")
+        if not link and getattr(item, "name", None) == "a" and item.get("href"):
+            link = item
         if not link or not link.get("href"):
             continue
         url = link["href"]
         if url.startswith("//"):
             url = "https:" + url
-        snippet = item.select_one(".result__snippet")
+        if not url.startswith(("https://", "http://")) or url in seen:
+            continue
+        seen.add(url)
+        snippet = item.select_one(".result__snippet, [data-testid='result-snippet'], .snippet, p")
         results.append({
             "title": link.get_text(" ", strip=True), "url": url,
             "description": snippet.get_text(" ", strip=True) if snippet else "",
@@ -216,24 +266,26 @@ def _asin_result_is_relevant(title: str, description: str, query: str) -> bool:
 def _parse_bing_html(html: str, count: int, source: str = "bing", query: str | None = None) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     results: list[dict] = []
-    for item in soup.select("li.b_algo"):
-        link = item.select_one("h2 a[href]")
+    containers = soup.select("li.b_algo, #b_results > li, li[data-bm]")
+    if not containers:
+        containers = [heading.find_parent(["li", "article", "div"]) or heading.parent
+                      for heading in soup.select("#b_results h2 a[href], main h2 a[href]")]
+    seen = set()
+    for item in containers:
+        link = item.select_one("h2 a[href], a[href] h2")
         if not link:
             continue
         raw_url = link.get("href", "")
         url = _normalize_search_url(raw_url)
-        if not url.startswith(("https://", "http://")):
+        if not url.startswith(("https://", "http://")) or url in seen:
             continue
-        snippet = item.select_one(".b_caption p") or item.select_one("p")
+        seen.add(url)
+        snippet = item.select_one(".b_caption p, .b_snippet, p")
         title = link.get_text(" ", strip=True)
         description = snippet.get_text(" ", strip=True) if snippet else ""
         if query and not _asin_result_is_relevant(title, description, query):
             continue
-        result = {
-            "title": title, "url": url,
-            "description": description,
-            "source": source,
-        }
+        result = {"title": title, "url": url, "description": description, "source": source}
         if raw_url != url:
             result["raw_url"] = raw_url
         results.append(result)
@@ -250,9 +302,11 @@ def _ddg_search(query: str, count: int) -> tuple[list[dict], dict]:
         )
         response.raise_for_status()
         body = response.text or ""
+        debug = _search_page_debug(body, response.url, response.status_code, "duckduckgo")
         if _is_challenge_page(body):
             return [], {"provider": "duckduckgo", "status": "blocked",
                         "http_status": response.status_code, "result_count": 0,
+                        "debug": debug,
                         "error": "Search page presented a challenge or access-denied response"}
         hits = _parse_ddg_html(body, count)
         if hits:
@@ -263,7 +317,8 @@ def _ddg_search(query: str, count: int) -> tuple[list[dict], dict]:
             status = "parse_error"
         return hits, {"provider": "duckduckgo", "status": status,
                       "http_status": response.status_code, "result_count": len(hits),
-                      **({"error": "HTML loaded but no known result elements were parsed"}
+                      **({"debug": debug,
+                          "error": "HTML loaded but no recognized organic result links were parsed"}
                          if status == "parse_error" else {})}
     except Exception as exc:
         return [], {"provider": "duckduckgo", "status": "unavailable",
@@ -279,9 +334,11 @@ def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
         )
         response.raise_for_status()
         body = response.text or ""
+        debug = _search_page_debug(body, response.url, response.status_code, "bing")
         if _is_challenge_page(body):
             return [], {"provider": "bing", "status": "blocked",
                         "http_status": response.status_code, "result_count": 0,
+                        "debug": debug,
                         "error": "Search page presented a challenge or access-denied response"}
         hits = _parse_bing_html(body, count, query=query)
         if hits:
@@ -292,7 +349,8 @@ def _bing_search(query: str, count: int) -> tuple[list[dict], dict]:
             status = "parse_error"
         return hits, {"provider": "bing", "status": status,
                       "http_status": response.status_code, "result_count": len(hits),
-                      **({"error": "HTML loaded but no known result elements were parsed"}
+                      **({"debug": debug,
+                          "error": "HTML loaded but no recognized organic result links were parsed"}
                          if status == "parse_error" else {})}
     except Exception as exc:
         return [], {"provider": "bing", "status": "unavailable",
