@@ -170,7 +170,7 @@ class StandaloneVideoTests(unittest.TestCase):
             hits, diagnostic = web_search._ddg_search('"B0GJS2MBLV" product', 8)
         self.assertEqual(hits, [])
         self.assertEqual(diagnostic["status"], "parse_error")
-        self.assertIn("no known result elements", diagnostic["error"])
+        self.assertIn("no recognized organic result links", diagnostic["error"])
 
     def test_browser_fallback_runs_for_exact_asin_even_when_static_search_fails(self):
         browser_hit = {"title": "Brand product page", "url": "https://brand.example/product",
