@@ -17,6 +17,47 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(hits[0]["url"], "https://example.com/p")
         self.assertEqual(hits[0]["source"], "duckduckgo")
 
+    def test_bing_tracking_redirect_is_unwrapped(self):
+        import base64
+        from urllib.parse import urlencode
+
+        destination = "https://manufacturer.example/products/widget"
+        encoded = "a1" + base64.urlsafe_b64encode(destination.encode()).decode().rstrip("=")
+        tracking = "https://www.bing.com/ck/a?" + urlencode({"u": encoded})
+        self.assertEqual(web_search._normalize_search_url(tracking), destination)
+
+    def test_bing_tracking_redirect_rejects_non_public_or_bing_destinations(self):
+        import base64
+        from urllib.parse import urlencode
+
+        for destination in ("javascript:alert(1)", "https://www.bing.com/search?q=x",
+                            "http://127.0.0.1/admin"):
+            encoded = "a1" + base64.urlsafe_b64encode(destination.encode()).decode().rstrip("=")
+            tracking = "https://www.bing.com/ck/a?" + urlencode({"u": encoded})
+            self.assertEqual(web_search._normalize_search_url(tracking), tracking)
+
+    def test_bing_parser_unwraps_urls_and_rejects_unrelated_asin_results(self):
+        import base64
+        from urllib.parse import urlencode
+
+        target = "https://manufacturer.example/products/widget"
+        encoded = "a1" + base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+        tracking = "https://www.bing.com/ck/a?" + urlencode({"u": encoded})
+        html = f"""
+        <ol>
+          <li class="b_algo"><h2><a href="{tracking}">San Francisco weather forecast</a></h2>
+            <div class="b_caption"><p>Current weather and local forecast</p></div></li>
+          <li class="b_algo"><h2><a href="{tracking}">B0GJS2MBLV Product Manual</a></h2>
+            <div class="b_caption"><p>Manual and product specifications for B0GJS2MBLV</p></div></li>
+        </ol>
+        """
+        hits = web_search._parse_bing_html(
+            html, 10, query='"B0GJS2MBLV" product manual'
+        )
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["url"], target)
+        self.assertEqual(hits[0]["raw_url"], tracking)
+
     @patch("app.web_search.socket.getaddrinfo")
     def test_private_addresses_are_rejected(self, getaddrinfo):
         getaddrinfo.return_value = [(None, None, None, None, ("127.0.0.1", 80))]
